@@ -12,7 +12,7 @@ from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-08-16T18:25:09+00:00"
+__date__ = "2026-10-14T16:38:40+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -47,6 +47,12 @@ class AtomicProposition(Proposition):
     """Application of a predicate to zero or more terms."""
     predicate: Predicate
     terms: tuple[object, ...]
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class ConstantProposition(Proposition, typing.Generic[TVAL]):
+    """Proposition whose truth value is supplied directly."""
+    value: TVAL
 
 
 @dataclasses.dataclass(frozen=True, slots=True, init=False)
@@ -123,6 +129,9 @@ class Valuation(Interpretation[TVAL]):
         raise KeyError(proposition)
 
 
+EMPTY_VALUATION = Valuation()
+
+
 @dataclasses.dataclass(frozen=True, slots=True, init=False)
 class FluentInterpretation(Interpretation[TVAL]):
     """Interpretation whose atomic values are read from live sources."""
@@ -188,6 +197,9 @@ def evaluate(
     interpretation: Interpretation[TVAL],
     algebra: LogicalAlgebra[TVAL],
 ) -> TVAL:
+    if isinstance(proposition, ConstantProposition):
+        return proposition.value
+
     if isinstance(proposition, AtomicProposition):
         return interpretation.atomic_value(proposition)
 

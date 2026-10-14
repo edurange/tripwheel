@@ -63,7 +63,7 @@ class PlanNode:
 
 class TriggerMode(enum.Enum):
     LEVEL = enum.auto()
-    EDGE = enum.auto()
+    POLLED_EDGE = enum.auto()
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

@@ -14,7 +14,7 @@ The name `tripwheel` was selected to recognize the legacy of machinists and mill
 
 `tripwheel` is under active development. The current implementation provides the structural representation of execution plans, proposition-based guards and triggers, runtime transition selection, semantic grouping of plan states and transitions, and the initial abstractions for executable behavior.
 
-Local process execution is the first realization mechanism under development. `tripwheel` already distinguishes declarative execution atoms from their runtime realizations, but execution atoms are not yet integrated into the general plan runtime. The application-service coordination layer described below is likewise still being developed.
+Local process execution is the first realization mechanism under development. A `ProcessExecutionAtom` declares a command and a `ProcessExecution` can launch it and report whether the process remains running. `PlanExecution` currently traverses only arcs without execution atoms; encountering an execution atom raises `NotImplementedError`. There is not yet a general realization, ownership, or release mechanism. The application-service coordination layer described below is also not yet implemented.
 
 ## Motivation
 
@@ -26,7 +26,7 @@ This separation also allows coordination logic to remain independent of the infr
 
 ## Plan model
 
-A `Plan` is a directed graph of `PlanNode` states connected by `PlanArc` transitions. One node is designated as the initial state, and zero or more nodes may be designated as terminal states. The current node is the canonical state of a simple plan execution.
+A `Plan` is a directed graph of `PlanNode` states connected by `PlanArc` transitions. One node is designated as the initial state, and zero or more nodes may be designated as terminal states. The current implementation uses one current node per `PlanExecution`; this is the first transition-dynamics model, not a requirement imposed on all future representations or traversal strategies.
 
 Each arc carries a `PlanAction`. An action identifies the semantic occurrence under which the transition may be taken; it does not prescribe where that occurrence comes from. An action may be requested by a caller, offered by a trigger, established through observation of an external condition, or supplied by another runtime mechanism.
 
@@ -38,7 +38,7 @@ A plan may designate zero or more terminal nodes. Reaching a terminal node means
 
 ## Propositions and interpretation
 
-Guards and triggers use propositions whose logical structure is independent of the facts under which they are evaluated. A `Predicate` applied to terms forms an atomic proposition, while conjunction, disjunction, and negation compose propositions into larger conditions. The proposition itself does not determine its truth value; that value is supplied by an interpretation.
+Guards and triggers use propositions whose logical structure is independent of the facts under which they are evaluated. A `Predicate` applied to terms forms an atomic proposition, while `ConstantProposition` supplies a truth value directly. Conjunction, disjunction, and negation compose propositions into larger conditions. An atomic proposition obtains its value from an interpretation; a constant proposition does not require one to determine its value.
 
 A `LogicalContext` combines an interpretation with a selected logic. A `Valuation` can assign values directly to atomic propositions, while a `FluentInterpretation` can obtain their current values from callable sources each time the proposition is evaluated. The same proposition may therefore be evaluated against changing runtime state without embedding that state into the plan or proposition representation.
 
@@ -46,25 +46,23 @@ Logical evaluation is not intrinsically limited to Python `bool`. A logic separa
 
 ## Execution
 
-`tripwheel` distinguishes declarative executable behavior from its runtime realization. An `ExecutionAtom` describes executable behavior associated with a plan transition, while an `Execution` represents a runtime realization created from that description.
+`tripwheel` distinguishes declarative executable behavior from runtime realization. `ExecutionAtom` is the declarative base and `Execution` is the base for runtime manifestations. The current `PlanArc.execution_atom` field is a provisional way to associate executable behavior with a transition; it does not establish that persistent execution is always owned by an arc.
 
-A runtime realization need not have the same lifetime as the transition that creates it. An execution created while taking an arc may remain active after traversal has completed and the plan has entered later states. This keeps the declarative operation, its managed runtime realization, and any realization-specific resource such as an operating-system process as distinct levels of the execution model.
+The first concrete pair is `ProcessExecutionAtom`, which declares a command, and `ProcessExecution`, which creates and inspects an operating-system process. The general plan runtime does not yet realize process atoms or retain their resulting execution objects. Process identifiers and `subprocess` objects remain implementation details of process-backed execution, not properties of the general plan model.
 
-The initial realization is process-backed execution. A `ProcessExecutionAtom` describes a command, while `ProcessExecution` wraps the operating-system process created to perform it. Process identifiers, `subprocess` objects, and operating-system completion conventions therefore remain details of the process realization rather than becoming part of the general planning model.
-
-This distinction is intended to leave room for other realization mechanisms without requiring the plan model or service model to be rewritten around them.
+The intended next step is independent ownership of realized executions across transitions, with identifiable realizations and deliberate release. Explicit management should work first; optional arc-, node-, group-, plan-, or service-scoped lifetime conveniences may follow from actual uses. These are prospective interfaces, not features of the current package. A successful process creation also does not imply application-level readiness: a simple plan may have an `active` state without any separate detectable `starting` or `ready` state.
 
 ## Service coordination
 
-A service is an application responsibility whose realization may be described by a plan. Treating a plan as a service realization adds concerns such as stable service identity, service-level controls, requirements involving other application state, and interpretation of execution states and outcomes in terms meaningful to the application.
+The planned service abstraction designates a plan as the realization of an application responsibility. It would add concerns such as stable service identity, service-level controls, requirements involving other application state, and interpretation of execution states and outcomes in terms meaningful to the application. This abstraction has not yet been implemented.
 
 A service is not synonymous with a process. A process-backed plan is the first practical realization used by `tripwheel`, but plans may eventually coordinate other forms of execution, including behavior that remains in-process or is realized through another external mechanism.
 
-Likewise, execution state and service state are related but distinct. Detailed states in a plan may be classified into broader service meanings such as starting, running, stopping, or stopped without requiring those lifecycle labels to become the canonical states of the plan itself.
+Likewise, execution state and service state are related but distinct. Detailed states in a plan may be classified into broader service meanings such as starting, running, stopping, or stopped without requiring those lifecycle labels to become the canonical states of the plan itself. A separate startup/readiness state is optional; it should only be authored when the service provides a meaningful way to recognize that distinction.
 
 Plan actions and externally available service controls are separate concerns. An action may participate in the internal behavior of a plan without being exposed to callers, while a service may designate selected plan actions as requestable controls. Whether an exposed control is currently available follows from the applicable transitions of the plan rather than from a parallel collection of capability flags. For example, `restart` may label a transition that returns execution to an appropriate previously defined state; the action does not intrinsically mean beginning the entire plan again.
 
-Requirements involving a service use the same proposition and plan machinery as other coordination conditions rather than introducing a separate service-dependency model. Service coordination adds application meaning to those requirements while leaving their logical and execution representation general.
+Requirements involving a service are intended to use the same proposition and plan machinery as other coordination conditions rather than introducing a separate service-dependency model. An application's logical interpretation can expose the observable state of another service as an atomic proposition, allowing it to be used by guards or triggers without combining all services into a single product-state graph. The service-level interface and state projection remain to be implemented.
 
 A service identity is likewise independent of the mechanism that realizes or communicates with that service. A service need not have a process identity, message-bus identity, network address, or other realization-specific identity, even when an application convention chooses to associate those identities with one another.
 

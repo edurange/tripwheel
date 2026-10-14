@@ -14,7 +14,7 @@ from tripwheel.util.proposition import LogicalContext
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-08-18T21:48:30+00:00"
+__date__ = "2026-10-14T18:18:24+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -30,8 +30,7 @@ class PlanExecution[TVAL]:
     def __init__(self, plan: Plan, logic: LogicalContext[TVAL]) -> None:
         self._plan = plan
         self._logic = logic
-        self._current_node_id = plan.initial
-        self._edge_trigger_satisfaction = [None] * len(plan.arcs)
+        self._enter_node(plan.initial)
 
     @property
     def current_node_id(self) -> PlanNodeID:
@@ -58,7 +57,7 @@ class PlanExecution[TVAL]:
                 continue
 
             satisfied = self._logic(arc.trigger.condition)
-            if arc.trigger.mode is TriggerMode.EDGE:
+            if arc.trigger.mode is TriggerMode.POLLED_EDGE:
                 previous_satisfaction = self._edge_trigger_satisfaction[index]
                 self._edge_trigger_satisfaction[index] = satisfied
                 if (
@@ -98,6 +97,16 @@ class PlanExecution[TVAL]:
         if arc.execution_atom is not None:
             raise NotImplementedError("execution atoms are not yet supported")
 
-        self._current_node_id = arc.destination
-        self._edge_trigger_satisfaction = [None] * len(self._plan.arcs)
+        self._enter_node(arc.destination)
         return arc
+
+    def _enter_node(self, node_id: PlanNodeID) -> None:
+        self._current_node_id = node_id
+        self._edge_trigger_satisfaction = [None] * len(self._plan.arcs)
+        for index, arc in enumerate(self._plan.arcs):
+            if arc.source != node_id or arc.trigger is None:
+                continue
+            if arc.trigger.mode is TriggerMode.POLLED_EDGE:
+                self._edge_trigger_satisfaction[index] = self._logic(
+                    arc.trigger.condition
+                )
