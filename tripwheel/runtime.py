@@ -14,7 +14,7 @@ from tripwheel.util.proposition import LogicalContext
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-14T18:18:24+00:00"
+__date__ = "2026-10-15T00:38:57+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -22,6 +22,7 @@ __status__ = "Development"
 
 class PlanExecution[TVAL]:
     """Runtime state for one execution of a plan."""
+
     _plan: Plan
     _logic: LogicalContext[TVAL]
     _current_node_id: PlanNodeID
@@ -50,32 +51,6 @@ class PlanExecution[TVAL]:
     def select_arc(self, action: PlanAction) -> PlanArc | None:
         return next(iter(self.applicable_arcs(action)), None)
 
-    def poll_triggered_arcs(self) -> tuple[PlanArc, ...]:
-        triggered_arcs = []
-        for index, arc in enumerate(self._plan.arcs):
-            if arc.source != self._current_node_id or arc.trigger is None:
-                continue
-
-            satisfied = self._logic(arc.trigger.condition)
-            if arc.trigger.mode is TriggerMode.POLLED_EDGE:
-                previous_satisfaction = self._edge_trigger_satisfaction[index]
-                self._edge_trigger_satisfaction[index] = satisfied
-                if (
-                    previous_satisfaction is None
-                    or previous_satisfaction
-                    or not satisfied
-                ):
-                    continue
-            elif not satisfied:
-                continue
-
-            if arc.guard is not None and not self._logic(arc.guard):
-                continue
-
-            triggered_arcs.append(arc)
-
-        return tuple(triggered_arcs)
-
     def apply_action(self, action: PlanAction) -> PlanArc | None:
         selected_arc = self.select_arc(action)
         if selected_arc is None:
@@ -84,7 +59,7 @@ class PlanExecution[TVAL]:
         return self._apply_arc(selected_arc)
 
     def apply_triggered_action(self) -> PlanArc | None:
-        selected_arc = next(iter(self.poll_triggered_arcs()), None)
+        selected_arc = next(iter(self._poll_triggered_arcs()), None)
         if selected_arc is None:
             return None
 
@@ -110,3 +85,29 @@ class PlanExecution[TVAL]:
                 self._edge_trigger_satisfaction[index] = self._logic(
                     arc.trigger.condition
                 )
+
+    def _poll_triggered_arcs(self) -> tuple[PlanArc, ...]:
+        triggered_arcs = []
+        for index, arc in enumerate(self._plan.arcs):
+            if arc.source != self._current_node_id or arc.trigger is None:
+                continue
+
+            satisfied = self._logic(arc.trigger.condition)
+            if arc.trigger.mode is TriggerMode.POLLED_EDGE:
+                previous_satisfaction = self._edge_trigger_satisfaction[index]
+                self._edge_trigger_satisfaction[index] = satisfied
+                if (
+                    previous_satisfaction is None
+                    or previous_satisfaction
+                    or not satisfied
+                ):
+                    continue
+            elif not satisfied:
+                continue
+
+            if arc.guard is not None and not self._logic(arc.guard):
+                continue
+
+            triggered_arcs.append(arc)
+
+        return tuple(triggered_arcs)
