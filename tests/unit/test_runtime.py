@@ -5,6 +5,7 @@
 
 import pytest
 
+from tripwheel.execution import Execution, ExecutionAtom
 from tripwheel.plan import (
     Plan,
     PlanAction,
@@ -13,6 +14,14 @@ from tripwheel.plan import (
     PlanNodeID,
     PlanTrigger,
     TriggerMode,
+)
+from tripwheel.realization import (
+    RealizationAcquisitionError,
+    RealizationCommitError,
+    RealizationID,
+    RealizationMechanismMissingError,
+    RealizationRegistry,
+    RealizationRequest,
 )
 from tripwheel.runtime import PlanExecution
 from tripwheel.util.proposition import (
@@ -26,10 +35,29 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-15T02:46:20+00:00"
+__date__ = "2026-10-15T19:41:59+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
+
+
+class _StubExecution(Execution):
+    pass
+
+
+class _StubAtom(ExecutionAtom):
+    pass
+
+
+class _RegistryAcquirer:
+    def __init__(
+        self, registry: RealizationRegistry, execution: Execution
+    ) -> None:
+        self.registry = registry
+        self.execution = execution
+
+    def acquire(self, request: RealizationRequest) -> None:
+        self.registry.bind(request.id, self.execution)
 
 
 class _MutableValue:
@@ -52,6 +80,14 @@ def _two_node_plan(arc: PlanArc) -> Plan:
         initial=arc.source,
     )
     return plan
+
+
+def _fail_acquisition(_request: RealizationRequest) -> None:
+    raise OSError("acquisition failed")
+
+
+def _fail_destination_baseline() -> bool:
+    raise OSError("baseline unavailable")
 
 
 def test_apply_action_traverses_matching_arc(
@@ -209,8 +245,8 @@ def test_unsatisfied_level_trigger_does_not_advance(
 def test_level_trigger_remains_available_after_guard_is_satisfied() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
-    predicate = Predicate("Foo")
-    guard = predicate("baz")
+    predicate = Predicate("Baz")
+    guard = predicate("qux")
     mutable_guard = _MutableValue(False)
     context = LogicalContext(
         BOOLEAN_LOGIC, FluentInterpretation((guard, mutable_guard.read))
@@ -218,7 +254,7 @@ def test_level_trigger_remains_available_after_guard_is_satisfied() -> None:
     arc = PlanArc(
         initial_node_id,
         destination_node_id,
-        PlanAction("baz"),
+        PlanAction("quux"),
         trigger=PlanTrigger(ConstantProposition(True), TriggerMode.LEVEL),
         guard=guard,
     )
@@ -272,8 +308,8 @@ def test_initially_satisfied_polled_edge_does_not_advance(
 def test_polled_edge_advances_after_rising_satisfaction() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
-    predicate = Predicate("Foo")
-    proposition = predicate("bar")
+    predicate = Predicate("Baz")
+    proposition = predicate("qux")
     mutable_value = _MutableValue(False)
     context = LogicalContext(
         BOOLEAN_LOGIC, FluentInterpretation((proposition, mutable_value.read))
@@ -281,7 +317,7 @@ def test_polled_edge_advances_after_rising_satisfaction() -> None:
     arc = PlanArc(
         initial_node_id,
         destination_node_id,
-        PlanAction("baz"),
+        PlanAction("quux"),
         trigger=PlanTrigger(proposition, TriggerMode.POLLED_EDGE),
     )
     plan = _two_node_plan(arc)
@@ -295,10 +331,10 @@ def test_polled_edge_advances_after_rising_satisfaction() -> None:
 def test_polled_edge_is_consumed_while_guard_is_unsatisfied() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
-    trigger_predicate = Predicate("Foo")
+    trigger_predicate = Predicate("Baz")
     guard_predicate = Predicate("Qux")
-    trigger_proposition = trigger_predicate("bar")
-    guard_proposition = guard_predicate("baz")
+    trigger_proposition = trigger_predicate("quux")
+    guard_proposition = guard_predicate("corge")
     mutable_value = _MutableValue(False)
     mutable_guard = _MutableValue(False)
     interpretation = FluentInterpretation(
@@ -306,7 +342,7 @@ def test_polled_edge_is_consumed_while_guard_is_unsatisfied() -> None:
         (guard_proposition, mutable_guard.read),
     )
     context = LogicalContext(BOOLEAN_LOGIC, interpretation)
-    action = PlanAction("baz")
+    action = PlanAction("grault")
     arc = PlanArc(
         initial_node_id,
         destination_node_id,
@@ -329,18 +365,18 @@ def test_polled_edge_ignores_change_in_other_state() -> None:
     initial_node_id = PlanNodeID("foo")
     second_node_id = PlanNodeID("bar")
     destination_node_id = PlanNodeID("baz")
-    predicate = Predicate("Foo")
-    proposition = predicate("bar")
+    predicate = Predicate("Qux")
+    proposition = predicate("quux")
     mutable_value = _MutableValue(False)
     context = LogicalContext(
         BOOLEAN_LOGIC, FluentInterpretation((proposition, mutable_value.read))
     )
-    depart_arc = PlanArc(initial_node_id, second_node_id, PlanAction("qux"))
-    return_arc = PlanArc(second_node_id, initial_node_id, PlanAction("quux"))
+    depart_arc = PlanArc(initial_node_id, second_node_id, PlanAction("corge"))
+    return_arc = PlanArc(second_node_id, initial_node_id, PlanAction("grault"))
     triggered_arc = PlanArc(
         initial_node_id,
         destination_node_id,
-        PlanAction("baz"),
+        PlanAction("garply"),
         trigger=PlanTrigger(proposition, TriggerMode.POLLED_EDGE),
     )
     plan = Plan(
@@ -364,17 +400,17 @@ def test_polled_edge_ignores_change_in_other_state() -> None:
 def test_polled_edge_self_transition_reestablishes_baseline() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
-    predicate = Predicate("Foo")
-    proposition = predicate("bar")
+    predicate = Predicate("Baz")
+    proposition = predicate("qux")
     mutable_value = _MutableValue(False)
     context = LogicalContext(
         BOOLEAN_LOGIC, FluentInterpretation((proposition, mutable_value.read))
     )
-    self_arc = PlanArc(initial_node_id, initial_node_id, PlanAction("qux"))
+    self_arc = PlanArc(initial_node_id, initial_node_id, PlanAction("quux"))
     triggered_arc = PlanArc(
         initial_node_id,
         destination_node_id,
-        PlanAction("baz"),
+        PlanAction("corge"),
         trigger=PlanTrigger(proposition, TriggerMode.POLLED_EDGE),
     )
     plan = Plan(
@@ -503,8 +539,7 @@ def test_execution_recognizes_declared_terminal_node(
 ) -> None:
     initial_node_id = PlanNodeID("foo")
     terminal_node_id = PlanNodeID("bar")
-    action = PlanAction("baz")
-    arc = PlanArc(initial_node_id, terminal_node_id, action)
+    arc = PlanArc(initial_node_id, terminal_node_id, PlanAction("baz"))
     plan = Plan(
         nodes=(PlanNode(initial_node_id), PlanNode(terminal_node_id)),
         arcs=(arc,),
@@ -514,5 +549,134 @@ def test_execution_recognizes_declared_terminal_node(
     execution = PlanExecution(plan, empty_context)
 
     assert execution.is_terminal() is False
-    assert execution.apply_action(action) == arc
+    assert execution.apply_action(arc.action) == arc
     assert execution.is_terminal() is True
+
+
+def test_realization_acquired_before_transition_commits(
+    empty_context: LogicalContext[bool],
+) -> None:
+    initial_node_id = PlanNodeID("foo")
+    destination_node_id = PlanNodeID("bar")
+    request = RealizationRequest(RealizationID("qux"), _StubAtom())
+    arc = PlanArc(
+        initial_node_id,
+        destination_node_id,
+        PlanAction("baz"),
+        realization_request=request,
+    )
+    registry = RealizationRegistry()
+    realized_execution = _StubExecution()
+
+    acquirer = _RegistryAcquirer(registry, realized_execution)
+    execution = PlanExecution(
+        _two_node_plan(arc), empty_context, acquirer.acquire
+    )
+
+    assert execution.apply_action(arc.action) == arc
+    assert execution.current_node_id == destination_node_id
+    assert registry.lookup(request.id) is realized_execution
+
+
+def test_failed_realization_leaves_recovery_action_available(
+    empty_context: LogicalContext[bool],
+) -> None:
+    initial_node_id = PlanNodeID("foo")
+    active_node_id = PlanNodeID("bar")
+    recovery_node_id = PlanNodeID("baz")
+    launch_action = PlanAction("qux")
+    recovery_action = PlanAction("quux")
+    request = RealizationRequest(RealizationID("corge"), _StubAtom())
+    launch_arc = PlanArc(
+        initial_node_id,
+        active_node_id,
+        launch_action,
+        realization_request=request,
+    )
+    recovery_arc = PlanArc(initial_node_id, recovery_node_id, recovery_action)
+    plan = Plan(
+        nodes=(
+            PlanNode(initial_node_id),
+            PlanNode(active_node_id),
+            PlanNode(recovery_node_id),
+        ),
+        arcs=(launch_arc, recovery_arc),
+        initial=initial_node_id,
+    )
+
+    execution = PlanExecution(plan, empty_context, _fail_acquisition)
+
+    with pytest.raises(RealizationAcquisitionError) as caught:
+        execution.apply_action(launch_action)
+    assert caught.value.request == request
+    assert isinstance(caught.value.__cause__, OSError)
+    assert execution.current_node_id == initial_node_id
+    assert execution.apply_action(recovery_action) == recovery_arc
+    assert execution.current_node_id == recovery_node_id
+
+
+def test_realization_requires_acquisition_mechanism(
+    empty_context: LogicalContext[bool],
+) -> None:
+    initial_node_id = PlanNodeID("foo")
+    destination_node_id = PlanNodeID("bar")
+    action = PlanAction("baz")
+    request = RealizationRequest(RealizationID("qux"), _StubAtom())
+    arc = PlanArc(
+        initial_node_id,
+        destination_node_id,
+        action,
+        realization_request=request,
+    )
+    execution = PlanExecution(_two_node_plan(arc), empty_context)
+
+    with pytest.raises(RealizationMechanismMissingError):
+        execution.apply_action(action)
+    assert execution.current_node_id == initial_node_id
+
+
+def test_failed_destination_entry_preserves_acquired_realization(
+    empty_context: LogicalContext[bool],
+) -> None:
+    initial_node_id = PlanNodeID("foo")
+    destination_node_id = PlanNodeID("bar")
+    final_node_id = PlanNodeID("baz")
+    predicate = Predicate("Qux")
+    proposition = predicate("quux")
+    request = RealizationRequest(RealizationID("corge"), _StubAtom())
+    launch_arc = PlanArc(
+        initial_node_id,
+        destination_node_id,
+        PlanAction("grault"),
+        realization_request=request,
+    )
+    triggered_arc = PlanArc(
+        destination_node_id,
+        final_node_id,
+        PlanAction("garply"),
+        trigger=PlanTrigger(proposition, TriggerMode.POLLED_EDGE),
+    )
+    plan = Plan(
+        nodes=(
+            PlanNode(initial_node_id),
+            PlanNode(destination_node_id),
+            PlanNode(final_node_id),
+        ),
+        arcs=(launch_arc, triggered_arc),
+        initial=initial_node_id,
+    )
+    registry = RealizationRegistry()
+    acquired = _StubExecution()
+    acquirer = _RegistryAcquirer(registry, acquired)
+    logic = LogicalContext(
+        BOOLEAN_LOGIC,
+        FluentInterpretation((proposition, _fail_destination_baseline)),
+    )
+    execution = PlanExecution(plan, logic, acquirer.acquire)
+
+    with pytest.raises(RealizationCommitError) as caught:
+        execution.apply_action(launch_arc.action)
+    assert caught.value.request == request
+    assert isinstance(caught.value.__cause__, OSError)
+    assert execution.current_node_id == initial_node_id
+    assert registry.lookup(request.id) is acquired

@@ -7,13 +7,13 @@ import dataclasses
 import enum
 import typing
 
-from tripwheel.execution import ExecutionAtom
+from tripwheel.realization import RealizationRequest
 from tripwheel.util.proposition import Proposition
 from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-08-16T16:02:43+00:00"
+__date__ = "2026-10-15T17:40:02+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -79,7 +79,7 @@ class PlanArc:
     action: PlanAction
     trigger: PlanTrigger | None = None
     guard: Proposition | None = None
-    execution_atom: ExecutionAtom | None = None
+    realization_request: RealizationRequest | None = None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

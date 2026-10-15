@@ -3,6 +3,8 @@
 
 """Runtime state and operations for coordination plans."""
 
+import typing
+
 from tripwheel.plan import (
     Plan,
     PlanAction,
@@ -11,10 +13,16 @@ from tripwheel.plan import (
     TriggerMode,
 )
 from tripwheel.util.proposition import LogicalContext
+from tripwheel.realization import (
+    RealizationAcquisitionError,
+    RealizationCommitError,
+    RealizationMechanismMissingError,
+    RealizationRequest,
+)
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-15T00:38:57+00:00"
+__date__ = "2026-10-15T18:53:11+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -26,11 +34,18 @@ class PlanExecution[TVAL]:
     _plan: Plan
     _logic: LogicalContext[TVAL]
     _current_node_id: PlanNodeID
+    _acquire: typing.Callable[[RealizationRequest], None] | None
     _edge_trigger_satisfaction: list[bool | None]
 
-    def __init__(self, plan: Plan, logic: LogicalContext[TVAL]) -> None:
+    def __init__(
+        self,
+        plan: Plan,
+        logic: LogicalContext[TVAL],
+        acquire: typing.Callable[[RealizationRequest], None] | None = None,
+    ) -> None:
         self._plan = plan
         self._logic = logic
+        self._acquire = acquire
         self._enter_node(plan.initial)
 
     @property
@@ -69,22 +84,35 @@ class PlanExecution[TVAL]:
         return self._current_node_id in self._plan.terminal_node_ids
 
     def _apply_arc(self, arc: PlanArc) -> PlanArc:
-        if arc.execution_atom is not None:
-            raise NotImplementedError("execution atoms are not yet supported")
+        request = arc.realization_request
+        if request is not None:
+            if self._acquire is None:
+                raise RealizationMechanismMissingError(request)
+            try:
+                self._acquire(request)
+            except Exception as error:
+                raise RealizationAcquisitionError(request) from error
 
-        self._enter_node(arc.destination)
+        try:
+            self._enter_node(arc.destination)
+        except Exception as error:
+            if request is not None:
+                raise RealizationCommitError(request) from error
+            raise
         return arc
 
     def _enter_node(self, node_id: PlanNodeID) -> None:
-        self._current_node_id = node_id
-        self._edge_trigger_satisfaction = [None] * len(self._plan.arcs)
+        edge_trigger_satisfaction = [None] * len(self._plan.arcs)
         for index, arc in enumerate(self._plan.arcs):
             if arc.source != node_id or arc.trigger is None:
                 continue
             if arc.trigger.mode is TriggerMode.POLLED_EDGE:
-                self._edge_trigger_satisfaction[index] = self._logic(
+                edge_trigger_satisfaction[index] = self._logic(
                     arc.trigger.condition
                 )
+
+        self._current_node_id = node_id
+        self._edge_trigger_satisfaction = edge_trigger_satisfaction
 
     def _poll_triggered_arcs(self) -> tuple[PlanArc, ...]:
         triggered_arcs = []

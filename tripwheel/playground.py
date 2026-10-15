@@ -14,8 +14,16 @@ from tripwheel.plan import (
     PlanTrigger,
     TriggerMode,
 )
-from tripwheel.process import ProcessExecution, ProcessExecutionAtom
-from tripwheel.realization import RealizationID, RealizationRegistry
+from tripwheel.process import (
+    ProcessAcquirer,
+    ProcessExecution,
+    ProcessExecutionAtom,
+)
+from tripwheel.realization import (
+    RealizationID,
+    RealizationRegistry,
+    RealizationRequest,
+)
 from tripwheel.runtime import PlanExecution
 from tripwheel.util.proposition import (
     BOOLEAN_LOGIC,
@@ -31,7 +39,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-15T16:52:46+00:00"
+__date__ = "2026-10-15T20:15:30+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -59,7 +67,7 @@ def demo_logical_context_evaluates_assigned_atomic_proposition() -> None:
     if not success:
         eq_string = "!="
     print("observed_value " + eq_string + " canonical_value")
-    
+
     print(f"({type(context).__name__}): ", end="")
     if success:
         print("Atomic proposition has its assigned truth value")
@@ -304,8 +312,8 @@ def demo_plan_execution_advances_on_polled_rising_edge() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
     action = PlanAction("baz")
-    predicate = Predicate("Foo")
-    proposition = predicate("bar")
+    predicate = Predicate("Qux")
+    proposition = predicate("quux")
     mutable_value = _MutableValue(False)
     interpretation = FluentInterpretation((proposition, mutable_value.read))
     trigger = PlanTrigger(proposition, TriggerMode.POLLED_EDGE)
@@ -403,6 +411,52 @@ def demo_realization_registry_preserves_execution_identity_on_lookup() -> None:
     print()
 
 
+def demo_plan_execution_retains_process_realization() -> None:
+    print("Demo: PlanExecution retains a process after transition")
+    initial_node_id = PlanNodeID("foo")
+    destination_node_id = PlanNodeID("bar")
+    realization_id = RealizationID("baz")
+    request = RealizationRequest(
+        realization_id, ProcessExecutionAtom((THIS_PYTHON, "-c", "pass"))
+    )
+    arc = PlanArc(
+        initial_node_id,
+        destination_node_id,
+        PlanAction("qux"),
+        realization_request=request,
+    )
+    plan = Plan(
+        nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
+        arcs=(arc,),
+        initial=initial_node_id,
+    )
+    registry = RealizationRegistry()
+    acquirer = ProcessAcquirer(registry)
+    execution = PlanExecution(
+        plan, LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION), acquirer.acquire
+    )
+
+    try:
+        execution.apply_action(arc.action)
+        observed_execution = registry.lookup(realization_id)
+    finally:
+        managed_execution = registry.lookup(realization_id)
+        if isinstance(managed_execution, ProcessExecution):
+            if managed_execution.is_running():
+                managed_execution.kill()
+            managed_execution.wait(timeout=5)
+            registry.release(realization_id)
+
+    print(f"{observed_execution=}")
+    success = isinstance(observed_execution, ProcessExecution)
+    print(f"({type(execution).__name__}): ", end="")
+    if success:
+        print("Transition retains a process realization in the registry")
+    else:
+        print("Transition did not retain a process realization")
+    print()
+
+
 if __name__ == "__main__":
     demo_logical_context_evaluates_assigned_atomic_proposition()
     demo_plan_execution_advances_to_action_destination_node()
@@ -415,3 +469,4 @@ if __name__ == "__main__":
     demo_plan_execution_advances_on_polled_rising_edge()
     demo_process_execution_reports_child_exit_status()
     demo_realization_registry_preserves_execution_identity_on_lookup()
+    demo_plan_execution_retains_process_realization()

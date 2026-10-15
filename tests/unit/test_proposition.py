@@ -15,12 +15,13 @@ from tripwheel.util.proposition import (
     LogicalContext,
     Negation,
     Predicate,
+    UnknownAtomicPropositionError,
     Valuation,
 )
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-14T19:16:43+00:00"
+__date__ = "2026-10-15T18:34:11+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -52,7 +53,7 @@ def test_valuation_raises_for_unassigned_proposition() -> None:
     proposition = predicate("bar")
     context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
 
-    with pytest.raises(KeyError):
+    with pytest.raises(UnknownAtomicPropositionError):
         context.evaluate(proposition)
 
 
