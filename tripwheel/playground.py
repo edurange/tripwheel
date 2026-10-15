@@ -3,6 +3,8 @@
 
 """Small demonstrations of tripwheel behavior."""
 
+import sys
+
 from tripwheel.plan import (
     Plan,
     PlanAction,
@@ -12,6 +14,8 @@ from tripwheel.plan import (
     PlanTrigger,
     TriggerMode,
 )
+from tripwheel.process import ProcessExecution, ProcessExecutionAtom
+from tripwheel.realization import RealizationID, RealizationRegistry
 from tripwheel.runtime import PlanExecution
 from tripwheel.util.proposition import (
     BOOLEAN_LOGIC,
@@ -27,10 +31,14 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-14T17:08:37+00:00"
+__date__ = "2026-10-15T16:52:46+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
+
+
+# Run child programs with the same Python interpreter as this playground
+THIS_PYTHON = sys.executable
 
 
 def demo_logical_context_evaluates_assigned_atomic_proposition() -> None:
@@ -43,7 +51,7 @@ def demo_logical_context_evaluates_assigned_atomic_proposition() -> None:
     )
 
     observed_value = context.evaluate(proposition)
-    
+
     print(f"{canonical_value=}")
     print(f"{observed_value=}")
     success = observed_value == canonical_value
@@ -76,7 +84,7 @@ def demo_plan_execution_advances_to_action_destination_node() -> None:
 
     execution.apply_action(action)
     observed_node_id = execution.current_node_id
-    
+
     print(f"{destination_node_id=}")
     print(f"{observed_node_id=}")
     success = observed_node_id == destination_node_id
@@ -333,6 +341,68 @@ def demo_plan_execution_advances_on_polled_rising_edge() -> None:
     print()
 
 
+def demo_process_execution_reports_child_exit_status() -> None:
+    print("Demo: ProcessExecution reports a child process's exit status")
+    canonical_exit_code = 7
+    atom = ProcessExecutionAtom(
+        (THIS_PYTHON, "-c", f"raise SystemExit({canonical_exit_code})")
+    )
+    execution = ProcessExecution(atom)
+
+    try:
+        observed_exit_code = execution.wait(timeout=5)
+    finally:
+        if execution.is_running():
+            execution.kill()
+            execution.wait(timeout=5)
+
+    print(f"{canonical_exit_code=}")
+    print(f"{observed_exit_code=}")
+    success = observed_exit_code == canonical_exit_code
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_exit_code " + eq_string + " canonical_exit_code")
+
+    print(f"({type(execution).__name__}): ", end="")
+    if success:
+        print("Child process exit status is reported correctly")
+    else:
+        print("Child process exit status differs from the supplied value")
+    print()
+
+
+def demo_realization_registry_preserves_execution_identity_on_lookup() -> None:
+    print("Demo: RealizationRegistry retrieves the same execution object")
+    atom = ProcessExecutionAtom((THIS_PYTHON, "-c", "pass"))
+    execution = ProcessExecution(atom)
+    registry = RealizationRegistry()
+    realization_id = RealizationID("foo")
+
+    try:
+        registry.bind(realization_id, execution)
+        observed_execution = registry.lookup(realization_id)
+    finally:
+        if execution.is_running():
+            execution.kill()
+        execution.wait(timeout=5)
+
+    print(f"{execution=}")
+    print(f"{observed_execution=}")
+    success = observed_execution is execution
+    identity_string = "is"
+    if not success:
+        identity_string = "is not"
+    print("observed_execution " + identity_string + " execution")
+
+    print(f"({type(registry).__name__}): ", end="")
+    if success:
+        print("Lookup retrieves the original execution object")
+    else:
+        print("Lookup returned a different execution object")
+    print()
+
+
 if __name__ == "__main__":
     demo_logical_context_evaluates_assigned_atomic_proposition()
     demo_plan_execution_advances_to_action_destination_node()
@@ -343,3 +413,5 @@ if __name__ == "__main__":
     demo_plan_execution_advances_on_satisfied_level_trigger()
     demo_plan_execution_ignores_initially_satisfied_edge_condition()
     demo_plan_execution_advances_on_polled_rising_edge()
+    demo_process_execution_reports_child_exit_status()
+    demo_realization_registry_preserves_execution_identity_on_lookup()
