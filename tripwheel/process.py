@@ -6,17 +6,21 @@
 import dataclasses
 import subprocess
 
+from tripwheel.effect import PlanEffect
 from tripwheel.exceptions import TripwheelBaseException
 from tripwheel.execution import Execution, ExecutionAtom
 from tripwheel.realization import (
+    AcquireRealization,
+    OperateRealization,
+    ReleaseRealization,
     RealizationAlreadyBoundError,
+    RealizationNotBoundError,
     RealizationRegistry,
-    RealizationRequest,
 )
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-15T18:49:13+00:00"
+__date__ = "2026-10-15T22:59:59+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -26,9 +30,28 @@ class UnsupportedProcessExecutionAtomError(TripwheelBaseException):
     """A process acquirer was given an unsupported execution atom."""
 
 
+class UnsupportedProcessEffectError(TripwheelBaseException):
+    """A process effect handler was given an unsupported effect."""
+
+
+class UnsupportedProcessOperationError(TripwheelBaseException):
+    """A process effect handler was given an unsupported operation."""
+
+
+class UnsupportedProcessExecutionError(TripwheelBaseException):
+    """A targeted realization does not contain a process execution."""
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class ProcessExecutionAtom(ExecutionAtom):
     command: tuple[str, ...]
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class ProcessTermination(ExecutionAtom):
+    """Request process termination and wait for confirmed exit."""
+
+    timeout: float | None
 
 
 class ProcessAcquirer:
@@ -39,7 +62,7 @@ class ProcessAcquirer:
     def __init__(self, registry: RealizationRegistry) -> None:
         self._registry = registry
 
-    def acquire(self, request: RealizationRequest) -> None:
+    def acquire(self, request: AcquireRealization) -> None:
         if not isinstance(request.atom, ProcessExecutionAtom):
             raise UnsupportedProcessExecutionAtomError(request.atom)
         if self._registry.lookup(request.id) is not None:
@@ -53,6 +76,38 @@ class ProcessAcquirer:
                 execution.kill()
             execution.wait(timeout=5)
             raise
+
+
+class ProcessEffectHandler:
+    """Apply process acquisition and control effects through one interface."""
+
+    _registry: RealizationRegistry
+    _acquirer: ProcessAcquirer
+
+    def __init__(self, registry: RealizationRegistry) -> None:
+        self._registry = registry
+        self._acquirer = ProcessAcquirer(registry)
+
+    def apply(self, effect: PlanEffect) -> None:
+        if isinstance(effect, AcquireRealization):
+            self._acquirer.acquire(effect)
+        elif isinstance(effect, OperateRealization):
+            self._operate(effect)
+        elif isinstance(effect, ReleaseRealization):
+            self._registry.release(effect.id)
+        else:
+            raise UnsupportedProcessEffectError(effect)
+
+    def _operate(self, effect: OperateRealization) -> None:
+        if not isinstance(effect.operation, ProcessTermination):
+            raise UnsupportedProcessOperationError(effect.operation)
+        if (execution := self._registry.lookup(effect.id)) is None:
+            raise RealizationNotBoundError(effect.id)
+        if not isinstance(execution, ProcessExecution):
+            raise UnsupportedProcessExecutionError(effect.id)
+        if execution.is_running():
+            execution.terminate()
+        execution.wait(timeout=effect.operation.timeout)
 
 
 class ProcessExecution(Execution):

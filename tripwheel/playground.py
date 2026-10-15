@@ -16,13 +16,17 @@ from tripwheel.plan import (
 )
 from tripwheel.process import (
     ProcessAcquirer,
+    ProcessEffectHandler,
     ProcessExecution,
     ProcessExecutionAtom,
+    ProcessTermination,
 )
 from tripwheel.realization import (
+    AcquireRealization,
+    OperateRealization,
+    ReleaseRealization,
     RealizationID,
     RealizationRegistry,
-    RealizationRequest,
 )
 from tripwheel.runtime import PlanExecution
 from tripwheel.util.proposition import (
@@ -39,14 +43,14 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-15T20:15:30+00:00"
+__date__ = "2026-10-15T23:14:55+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
 
 
 # Run child programs with the same Python interpreter as this playground
-THIS_PYTHON = sys.executable
+PYTHON_EXECUTABLE_PATH = sys.executable
 
 
 def demo_logical_context_evaluates_assigned_atomic_proposition() -> None:
@@ -352,9 +356,12 @@ def demo_plan_execution_advances_on_polled_rising_edge() -> None:
 def demo_process_execution_reports_child_exit_status() -> None:
     print("Demo: ProcessExecution reports a child process's exit status")
     canonical_exit_code = 7
-    atom = ProcessExecutionAtom(
-        (THIS_PYTHON, "-c", f"raise SystemExit({canonical_exit_code})")
+    execution_strings = (
+        PYTHON_EXECUTABLE_PATH,
+        "-c",
+        f"raise SystemExit({canonical_exit_code})",
     )
+    atom = ProcessExecutionAtom(execution_strings)
     execution = ProcessExecution(atom)
 
     try:
@@ -382,7 +389,7 @@ def demo_process_execution_reports_child_exit_status() -> None:
 
 def demo_realization_registry_preserves_execution_identity_on_lookup() -> None:
     print("Demo: RealizationRegistry retrieves the same execution object")
-    atom = ProcessExecutionAtom((THIS_PYTHON, "-c", "pass"))
+    atom = ProcessExecutionAtom((PYTHON_EXECUTABLE_PATH, "-c", "pass"))
     execution = ProcessExecution(atom)
     registry = RealizationRegistry()
     realization_id = RealizationID("foo")
@@ -416,14 +423,13 @@ def demo_plan_execution_retains_process_realization() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
     realization_id = RealizationID("baz")
-    request = RealizationRequest(
-        realization_id, ProcessExecutionAtom((THIS_PYTHON, "-c", "pass"))
-    )
+    request_atom = ProcessExecutionAtom((PYTHON_EXECUTABLE_PATH, "-c", "pass"))
+    request = AcquireRealization(realization_id, request_atom)
     arc = PlanArc(
         initial_node_id,
         destination_node_id,
         PlanAction("qux"),
-        realization_request=request,
+        effect=request,
     )
     plan = Plan(
         nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
@@ -457,6 +463,82 @@ def demo_plan_execution_retains_process_realization() -> None:
     print()
 
 
+def demo_process_effect_handler_terminates_registered_process() -> None:
+    print("Demo: ProcessEffectHandler terminates a registered process")
+    execution_strings = (
+        PYTHON_EXECUTABLE_PATH,
+        "-c",
+        "import threading; threading.Event().wait()",
+    )
+    atom = ProcessExecutionAtom(execution_strings)
+    execution = ProcessExecution(atom)
+    registry = RealizationRegistry()
+    realization_id = RealizationID("foo")
+    registry.bind(realization_id, execution)
+    handler = ProcessEffectHandler(registry)
+    effect = OperateRealization(realization_id, ProcessTermination(timeout=5))
+    expected_running = False
+
+    try:
+        handler.apply(effect)
+        observed_running = execution.is_running()
+    finally:
+        if execution.is_running():
+            execution.kill()
+        execution.wait(timeout=5)
+        registry.release(realization_id)
+
+    print(f"{expected_running=}")
+    print(f"{observed_running=}")
+    success = observed_running == expected_running
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_running " + eq_string + " expected_running")
+
+    print(f"({type(handler).__name__}): ", end="")
+    if success:
+        print("Process termination was confirmed")
+    else:
+        print("Process remained running after termination")
+    print()
+
+
+def demo_process_effect_handler_releases_registered_execution() -> None:
+    print("Demo: ProcessEffectHandler releases a registered execution")
+    atom = ProcessExecutionAtom((PYTHON_EXECUTABLE_PATH, "-c", "pass"))
+    execution = ProcessExecution(atom)
+    registry = RealizationRegistry()
+    realization_id = RealizationID("foo")
+    registry.bind(realization_id, execution)
+    handler = ProcessEffectHandler(registry)
+    effect = ReleaseRealization(realization_id)
+    expected_binding = None
+
+    try:
+        handler.apply(effect)
+        observed_binding = registry.lookup(realization_id)
+    finally:
+        if execution.is_running():
+            execution.kill()
+        execution.wait(timeout=5)
+
+    print(f"{expected_binding=}")
+    print(f"{observed_binding=}")
+    success = observed_binding is expected_binding
+    identity_string = "is"
+    if not success:
+        identity_string = "is not"
+    print("observed_binding " + identity_string + " expected_binding")
+
+    print(f"({type(handler).__name__}): ", end="")
+    if success:
+        print("Release removed the realization binding")
+    else:
+        print("Realization binding was retained")
+    print()
+
+
 if __name__ == "__main__":
     demo_logical_context_evaluates_assigned_atomic_proposition()
     demo_plan_execution_advances_to_action_destination_node()
@@ -470,3 +552,5 @@ if __name__ == "__main__":
     demo_process_execution_reports_child_exit_status()
     demo_realization_registry_preserves_execution_identity_on_lookup()
     demo_plan_execution_retains_process_realization()
+    demo_process_effect_handler_terminates_registered_process()
+    demo_process_effect_handler_releases_registered_execution()

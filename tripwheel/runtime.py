@@ -5,6 +5,12 @@
 
 import typing
 
+from tripwheel.effect import (
+    PlanEffect,
+    PlanEffectApplicationError,
+    PlanEffectCommitError,
+    PlanEffectMechanismMissingError,
+)
 from tripwheel.plan import (
     Plan,
     PlanAction,
@@ -13,16 +19,10 @@ from tripwheel.plan import (
     TriggerMode,
 )
 from tripwheel.util.proposition import LogicalContext
-from tripwheel.realization import (
-    RealizationAcquisitionError,
-    RealizationCommitError,
-    RealizationMechanismMissingError,
-    RealizationRequest,
-)
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-15T18:53:11+00:00"
+__date__ = "2026-10-15T21:58:08+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -34,18 +34,18 @@ class PlanExecution[TVAL]:
     _plan: Plan
     _logic: LogicalContext[TVAL]
     _current_node_id: PlanNodeID
-    _acquire: typing.Callable[[RealizationRequest], None] | None
+    _apply_effect: typing.Callable[[PlanEffect], None] | None
     _edge_trigger_satisfaction: list[bool | None]
 
     def __init__(
         self,
         plan: Plan,
         logic: LogicalContext[TVAL],
-        acquire: typing.Callable[[RealizationRequest], None] | None = None,
+        apply_effect: typing.Callable[[PlanEffect], None] | None = None,
     ) -> None:
         self._plan = plan
         self._logic = logic
-        self._acquire = acquire
+        self._apply_effect = apply_effect
         self._enter_node(plan.initial)
 
     @property
@@ -67,8 +67,7 @@ class PlanExecution[TVAL]:
         return next(iter(self.applicable_arcs(action)), None)
 
     def apply_action(self, action: PlanAction) -> PlanArc | None:
-        selected_arc = self.select_arc(action)
-        if selected_arc is None:
+        if (selected_arc := self.select_arc(action)) is None:
             return None
 
         return self._apply_arc(selected_arc)
@@ -84,20 +83,19 @@ class PlanExecution[TVAL]:
         return self._current_node_id in self._plan.terminal_node_ids
 
     def _apply_arc(self, arc: PlanArc) -> PlanArc:
-        request = arc.realization_request
-        if request is not None:
-            if self._acquire is None:
-                raise RealizationMechanismMissingError(request)
+        if (effect := arc.effect) is not None:
+            if self._apply_effect is None:
+                raise PlanEffectMechanismMissingError(effect)
             try:
-                self._acquire(request)
+                self._apply_effect(effect)
             except Exception as error:
-                raise RealizationAcquisitionError(request) from error
+                raise PlanEffectApplicationError(effect) from error
 
         try:
             self._enter_node(arc.destination)
         except Exception as error:
-            if request is not None:
-                raise RealizationCommitError(request) from error
+            if effect is not None:
+                raise PlanEffectCommitError(effect) from error
             raise
         return arc
 

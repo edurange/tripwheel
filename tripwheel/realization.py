@@ -5,13 +5,14 @@
 
 import dataclasses
 
+from tripwheel.effect import PlanEffect
 from tripwheel.exceptions import TripwheelBaseException
 from tripwheel.execution import Execution, ExecutionAtom
 from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-15T18:52:19+00:00"
+__date__ = "2026-10-15T22:59:11+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -23,29 +24,20 @@ class RealizationID(Symbol):
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
-class RealizationRequest:
+class AcquireRealization(PlanEffect):
     id: RealizationID
     atom: ExecutionAtom
 
 
-class RealizationAcquisitionError(TripwheelBaseException):
-    """A requested execution could not be acquired."""
-
-    def __init__(self, request: RealizationRequest) -> None:
-        self.request = request
-        super().__init__(f"Failed to acquire realization {request.id}")
+@dataclasses.dataclass(frozen=True, slots=True)
+class OperateRealization(PlanEffect):
+    id: RealizationID
+    operation: ExecutionAtom
 
 
-class RealizationCommitError(TripwheelBaseException):
-    """Acquisition succeeded, but the plan transition could not commit."""
-
-    def __init__(self, request: RealizationRequest) -> None:
-        self.request = request
-        super().__init__(f"Failed to commit transition for {request.id}")
-
-
-class RealizationMechanismMissingError(TripwheelBaseException):
-    """No mechanism was supplied for acquiring a realization."""
+@dataclasses.dataclass(frozen=True, slots=True)
+class ReleaseRealization(PlanEffect):
+    id: RealizationID
 
 
 class RealizationAlreadyBoundError(TripwheelBaseException):

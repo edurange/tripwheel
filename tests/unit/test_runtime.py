@@ -5,6 +5,12 @@
 
 import pytest
 
+from tripwheel.effect import (
+    PlanEffect,
+    PlanEffectApplicationError,
+    PlanEffectCommitError,
+    PlanEffectMechanismMissingError,
+)
 from tripwheel.execution import Execution, ExecutionAtom
 from tripwheel.plan import (
     Plan,
@@ -16,12 +22,10 @@ from tripwheel.plan import (
     TriggerMode,
 )
 from tripwheel.realization import (
-    RealizationAcquisitionError,
-    RealizationCommitError,
+    AcquireRealization,
+    OperateRealization,
     RealizationID,
-    RealizationMechanismMissingError,
     RealizationRegistry,
-    RealizationRequest,
 )
 from tripwheel.runtime import PlanExecution
 from tripwheel.util.proposition import (
@@ -35,7 +39,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-15T19:41:59+00:00"
+__date__ = "2026-10-15T21:59:05+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -56,7 +60,7 @@ class _RegistryAcquirer:
         self.registry = registry
         self.execution = execution
 
-    def acquire(self, request: RealizationRequest) -> None:
+    def acquire(self, request: AcquireRealization) -> None:
         self.registry.bind(request.id, self.execution)
 
 
@@ -82,7 +86,7 @@ def _two_node_plan(arc: PlanArc) -> Plan:
     return plan
 
 
-def _fail_acquisition(_request: RealizationRequest) -> None:
+def _fail_acquisition(_request: AcquireRealization) -> None:
     raise OSError("acquisition failed")
 
 
@@ -558,12 +562,12 @@ def test_realization_acquired_before_transition_commits(
 ) -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
-    request = RealizationRequest(RealizationID("qux"), _StubAtom())
+    request = AcquireRealization(RealizationID("qux"), _StubAtom())
     arc = PlanArc(
         initial_node_id,
         destination_node_id,
         PlanAction("baz"),
-        realization_request=request,
+        effect=request,
     )
     registry = RealizationRegistry()
     realized_execution = _StubExecution()
@@ -586,12 +590,12 @@ def test_failed_realization_leaves_recovery_action_available(
     recovery_node_id = PlanNodeID("baz")
     launch_action = PlanAction("qux")
     recovery_action = PlanAction("quux")
-    request = RealizationRequest(RealizationID("corge"), _StubAtom())
+    request = AcquireRealization(RealizationID("corge"), _StubAtom())
     launch_arc = PlanArc(
         initial_node_id,
         active_node_id,
         launch_action,
-        realization_request=request,
+        effect=request,
     )
     recovery_arc = PlanArc(initial_node_id, recovery_node_id, recovery_action)
     plan = Plan(
@@ -606,9 +610,9 @@ def test_failed_realization_leaves_recovery_action_available(
 
     execution = PlanExecution(plan, empty_context, _fail_acquisition)
 
-    with pytest.raises(RealizationAcquisitionError) as caught:
+    with pytest.raises(PlanEffectApplicationError) as caught:
         execution.apply_action(launch_action)
-    assert caught.value.request == request
+    assert caught.value.effect == request
     assert isinstance(caught.value.__cause__, OSError)
     assert execution.current_node_id == initial_node_id
     assert execution.apply_action(recovery_action) == recovery_arc
@@ -621,16 +625,16 @@ def test_realization_requires_acquisition_mechanism(
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
     action = PlanAction("baz")
-    request = RealizationRequest(RealizationID("qux"), _StubAtom())
+    request = AcquireRealization(RealizationID("qux"), _StubAtom())
     arc = PlanArc(
         initial_node_id,
         destination_node_id,
         action,
-        realization_request=request,
+        effect=request,
     )
     execution = PlanExecution(_two_node_plan(arc), empty_context)
 
-    with pytest.raises(RealizationMechanismMissingError):
+    with pytest.raises(PlanEffectMechanismMissingError):
         execution.apply_action(action)
     assert execution.current_node_id == initial_node_id
 
@@ -643,12 +647,12 @@ def test_failed_destination_entry_preserves_acquired_realization(
     final_node_id = PlanNodeID("baz")
     predicate = Predicate("Qux")
     proposition = predicate("quux")
-    request = RealizationRequest(RealizationID("corge"), _StubAtom())
+    request = AcquireRealization(RealizationID("corge"), _StubAtom())
     launch_arc = PlanArc(
         initial_node_id,
         destination_node_id,
         PlanAction("grault"),
-        realization_request=request,
+        effect=request,
     )
     triggered_arc = PlanArc(
         destination_node_id,
@@ -674,9 +678,31 @@ def test_failed_destination_entry_preserves_acquired_realization(
     )
     execution = PlanExecution(plan, logic, acquirer.acquire)
 
-    with pytest.raises(RealizationCommitError) as caught:
+    with pytest.raises(PlanEffectCommitError) as caught:
         execution.apply_action(launch_arc.action)
-    assert caught.value.request == request
+    assert caught.value.effect == request
     assert isinstance(caught.value.__cause__, OSError)
     assert execution.current_node_id == initial_node_id
     assert registry.lookup(request.id) is acquired
+
+
+def test_plan_execution_presents_operation_to_effect_handler(
+    empty_context: LogicalContext[bool],
+) -> None:
+    initial_node_id = PlanNodeID("foo")
+    destination_node_id = PlanNodeID("bar")
+    operation = OperateRealization(RealizationID("qux"), _StubAtom())
+    arc = PlanArc(
+        initial_node_id,
+        destination_node_id,
+        PlanAction("baz"),
+        effect=operation,
+    )
+    observed_effects: list[PlanEffect] = []
+    execution = PlanExecution(
+        _two_node_plan(arc), empty_context, observed_effects.append
+    )
+
+    assert execution.apply_action(arc.action) == arc
+    assert observed_effects == [operation]
+    assert execution.current_node_id == destination_node_id
