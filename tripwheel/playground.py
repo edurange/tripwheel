@@ -4,6 +4,7 @@
 """Small demonstrations of tripwheel behavior."""
 
 import sys
+import time
 
 from tripwheel.plan import (
     Plan,
@@ -19,6 +20,7 @@ from tripwheel.process import (
     ProcessEffectHandler,
     ProcessExecution,
     ProcessExecutionAtom,
+    ProcessReturnCodeSource,
     ProcessTermination,
 )
 from tripwheel.realization import (
@@ -43,7 +45,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-15T23:14:55+00:00"
+__date__ = "2026-10-16T06:11:21+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -389,7 +391,8 @@ def demo_process_execution_reports_child_exit_status() -> None:
 
 def demo_realization_registry_preserves_execution_identity_on_lookup() -> None:
     print("Demo: RealizationRegistry retrieves the same execution object")
-    atom = ProcessExecutionAtom((PYTHON_EXECUTABLE_PATH, "-c", "pass"))
+    execution_strings = (PYTHON_EXECUTABLE_PATH, "-c", "pass")
+    atom = ProcessExecutionAtom(execution_strings)
     execution = ProcessExecution(atom)
     registry = RealizationRegistry()
     realization_id = RealizationID("foo")
@@ -423,7 +426,8 @@ def demo_plan_execution_retains_process_realization() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
     realization_id = RealizationID("baz")
-    request_atom = ProcessExecutionAtom((PYTHON_EXECUTABLE_PATH, "-c", "pass"))
+    execution_strings = (PYTHON_EXECUTABLE_PATH, "-c", "pass")
+    request_atom = ProcessExecutionAtom(execution_strings)
     request = AcquireRealization(realization_id, request_atom)
     arc = PlanArc(
         initial_node_id,
@@ -506,7 +510,8 @@ def demo_process_effect_handler_terminates_registered_process() -> None:
 
 def demo_process_effect_handler_releases_registered_execution() -> None:
     print("Demo: ProcessEffectHandler releases a registered execution")
-    atom = ProcessExecutionAtom((PYTHON_EXECUTABLE_PATH, "-c", "pass"))
+    execution_strings = (PYTHON_EXECUTABLE_PATH, "-c", "pass")
+    atom = ProcessExecutionAtom(execution_strings)
     execution = ProcessExecution(atom)
     registry = RealizationRegistry()
     realization_id = RealizationID("foo")
@@ -539,6 +544,84 @@ def demo_process_effect_handler_releases_registered_execution() -> None:
     print()
 
 
+def demo_process_execution_polls_child_exit_code() -> None:
+    print("Demo: ProcessExecution polls a child process's exit code")
+    canonical_exit_code = 7
+    execution_strings = (
+        PYTHON_EXECUTABLE_PATH,
+        "-c",
+        f"raise SystemExit({canonical_exit_code})",
+    )
+    atom = ProcessExecutionAtom(execution_strings)
+    execution = ProcessExecution(atom)
+
+    try:
+        deadline = time.monotonic() + 5
+        observed_exit_code = execution.poll_return_code()
+        while observed_exit_code is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+            observed_exit_code = execution.poll_return_code()
+    finally:
+        if execution.is_running():
+            execution.kill()
+        execution.wait(timeout=5)
+
+    print(f"{canonical_exit_code=}")
+    print(f"{observed_exit_code=}")
+    success = observed_exit_code == canonical_exit_code
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_exit_code " + eq_string + " canonical_exit_code")
+
+    print(f"({type(execution).__name__}): ", end="")
+    if success:
+        print("Polling observed the child process exit code")
+    else:
+        print("Polling did not observe the expected exit code")
+    print()
+
+
+def demo_process_return_code_source_polls_registered_execution() -> None:
+    print("Demo: ProcessReturnCodeSource polls a registered process exit")
+    canonical_exit_code = 7
+    execution_strings = (
+        PYTHON_EXECUTABLE_PATH,
+        "-c",
+        f"raise SystemExit({canonical_exit_code})",
+    )
+    atom = ProcessExecutionAtom(execution_strings)
+    execution = ProcessExecution(atom)
+    registry = RealizationRegistry()
+    realization_id = RealizationID("foo")
+    registry.bind(realization_id, execution)
+    source = ProcessReturnCodeSource(registry, realization_id)
+
+    try:
+        execution.wait(timeout=5)
+        observed_exit_code = source.poll_return_code()
+    finally:
+        if execution.is_running():
+            execution.kill()
+        execution.wait(timeout=5)
+        registry.release(realization_id)
+
+    print(f"{canonical_exit_code=}")
+    print(f"{observed_exit_code=}")
+    success = observed_exit_code == canonical_exit_code
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_exit_code " + eq_string + " canonical_exit_code")
+
+    print(f"({type(source).__name__}): ", end="")
+    if success:
+        print("Polled the return code through the realization identity")
+    else:
+        print("Did not observe the expected return code")
+    print()
+
+
 if __name__ == "__main__":
     demo_logical_context_evaluates_assigned_atomic_proposition()
     demo_plan_execution_advances_to_action_destination_node()
@@ -554,3 +637,5 @@ if __name__ == "__main__":
     demo_plan_execution_retains_process_realization()
     demo_process_effect_handler_terminates_registered_process()
     demo_process_effect_handler_releases_registered_execution()
+    demo_process_execution_polls_child_exit_code()
+    demo_process_return_code_source_polls_registered_execution()

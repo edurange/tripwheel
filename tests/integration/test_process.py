@@ -3,6 +3,7 @@
 
 """Integration tests for local process execution."""
 
+import dataclasses
 import pathlib
 import sys
 
@@ -10,12 +11,21 @@ import pytest
 
 from tripwheel.effect import PlanEffectApplicationError
 from tripwheel.execution import Execution, ExecutionAtom
-from tripwheel.plan import Plan, PlanAction, PlanArc, PlanNode, PlanNodeID
+from tripwheel.plan import (
+    Plan,
+    PlanAction,
+    PlanArc,
+    PlanNode,
+    PlanNodeID,
+    PlanTrigger,
+    TriggerMode,
+)
 from tripwheel.process import (
     ProcessAcquirer,
     ProcessEffectHandler,
     ProcessExecution,
     ProcessExecutionAtom,
+    ProcessReturnCodeSource,
     ProcessTermination,
     UnsupportedProcessExecutionError,
     UnsupportedProcessOperationError,
@@ -33,12 +43,14 @@ from tripwheel.runtime import PlanExecution
 from tripwheel.util.proposition import (
     BOOLEAN_LOGIC,
     EMPTY_VALUATION,
+    FluentInterpretation,
     LogicalContext,
+    Predicate,
 )
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-15T23:19:41+00:00"
+__date__ = "2026-10-16T05:55:29+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -68,6 +80,14 @@ class _NonProcessExecution(Execution):
     pass
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class _NonzeroProcessExitSource:
+    source: ProcessReturnCodeSource
+
+    def has_nonzero_exit_code(self) -> bool:
+        return self.source.poll_return_code() not in (None, 0)
+
+
 @pytest.mark.parametrize("exit_code", (0, 7))
 def test_process_execution_reports_exit_status(exit_code: int) -> None:
     atom = ProcessExecutionAtom(
@@ -77,6 +97,7 @@ def test_process_execution_reports_exit_status(exit_code: int) -> None:
 
     try:
         assert execution.wait(timeout=5) == exit_code
+        assert execution.poll_return_code() == exit_code
         assert not execution.is_running()
     finally:
         if execution.is_running():
@@ -168,14 +189,16 @@ def test_process_acquirer_rejects_duplicate_identity_before_launch(
 ) -> None:
     registry = RealizationRegistry()
     realization_id = RealizationID("foo")
+    python_execution_strings = (PYTHON_EXECUTABLE_PATH, "-c", "pass")
     existing = ProcessExecution(
-        ProcessExecutionAtom((PYTHON_EXECUTABLE_PATH, "-c", "pass"))
+        ProcessExecutionAtom(python_execution_strings)
     )
     registry.bind(realization_id, existing)
     acquirer = ProcessAcquirer(registry)
+    absent_executable_execution_strings = (str(tmp_path / "absent-program"),)
     request = AcquireRealization(
         realization_id,
-        ProcessExecutionAtom((str(tmp_path / "absent-program"),)),
+        ProcessExecutionAtom(absent_executable_execution_strings),
     )
 
     try:
@@ -331,9 +354,8 @@ def test_process_effect_handler_rejects_nonprocess_realization() -> None:
 def test_process_effect_handler_accepts_already_exited_process() -> None:
     realization_id = RealizationID("foo")
     registry = RealizationRegistry()
-    managed = ProcessExecution(
-        ProcessExecutionAtom((PYTHON_EXECUTABLE_PATH, "-c", "pass"))
-    )
+    execution_strings = (PYTHON_EXECUTABLE_PATH, "-c", "pass")
+    managed = ProcessExecution(ProcessExecutionAtom(execution_strings))
     registry.bind(realization_id, managed)
     handler = ProcessEffectHandler(registry)
     effect = OperateRealization(realization_id, ProcessTermination(timeout=5))
@@ -406,3 +428,137 @@ def test_process_effect_handler_rejects_unbound_release() -> None:
 
     with pytest.raises(RealizationNotBoundError):
         handler.apply(effect)
+
+
+def test_process_execution_poll_return_code_is_none_while_running() -> None:
+    execution_strings = (
+        PYTHON_EXECUTABLE_PATH,
+        "-c",
+        "import threading; threading.Event().wait()",
+    )
+    atom = ProcessExecutionAtom(execution_strings)
+    execution = ProcessExecution(atom)
+
+    try:
+        assert execution.poll_return_code() is None
+    finally:
+        if execution.is_running():
+            execution.kill()
+        execution.wait(timeout=5)
+
+
+@pytest.mark.parametrize("exit_code, should_advance", ((0, False), (7, True)))
+def test_observed_process_failure_controls_plan_transition(
+    exit_code: int, should_advance: bool
+) -> None:
+    initial_node_id = PlanNodeID("foo")
+    failure_node_id = PlanNodeID("bar")
+    predicate = Predicate("Baz")
+    proposition = predicate("qux")
+    trigger = PlanTrigger(proposition, TriggerMode.LEVEL)
+    action = PlanAction("quux")
+    arc = PlanArc(initial_node_id, failure_node_id, action, trigger=trigger)
+    initial_node = PlanNode(initial_node_id)
+    failure_node = PlanNode(failure_node_id)
+    plan = Plan(
+        nodes=(initial_node, failure_node),
+        arcs=(arc,),
+        initial=initial_node_id,
+    )
+    execution_strings = (
+        PYTHON_EXECUTABLE_PATH,
+        "-c",
+        f"raise SystemExit({exit_code})",
+    )
+    atom = ProcessExecutionAtom(execution_strings)
+    managed = ProcessExecution(atom)
+    registry = RealizationRegistry()
+    realization_id = RealizationID("corge")
+    registry.bind(realization_id, managed)
+    return_code_source = ProcessReturnCodeSource(registry, realization_id)
+    source = _NonzeroProcessExitSource(return_code_source)
+    interpretation = FluentInterpretation(
+        (proposition, source.has_nonzero_exit_code)
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    execution = PlanExecution(plan, context)
+
+    try:
+        assert managed.wait(timeout=5) == exit_code
+        selected_arc = execution.apply_triggered_action()
+        expected_arc = arc if should_advance else None
+        expected_node_id = (
+            failure_node_id if should_advance else initial_node_id
+        )
+        assert selected_arc == expected_arc
+        assert execution.current_node_id == expected_node_id
+    finally:
+        if managed.is_running():
+            managed.kill()
+        managed.wait(timeout=5)
+        registry.release(realization_id)
+
+
+@pytest.mark.parametrize("exit_code", (0, 7))
+def test_process_return_code_source_polls_exited_process(
+    exit_code: int,
+) -> None:
+    execution_strings = (
+        PYTHON_EXECUTABLE_PATH, "-c", f"raise SystemExit({exit_code})"
+    )
+    atom = ProcessExecutionAtom(execution_strings)
+    managed = ProcessExecution(atom)
+    registry = RealizationRegistry()
+    realization_id = RealizationID("foo")
+    registry.bind(realization_id, managed)
+    source = ProcessReturnCodeSource(registry, realization_id)
+
+    try:
+        assert managed.wait(timeout=5) == exit_code
+        assert source.poll_return_code() == exit_code
+    finally:
+        if managed.is_running():
+            managed.kill()
+        managed.wait(timeout=5)
+        registry.release(realization_id)
+
+
+def test_process_return_code_source_polls_running_process() -> None:
+    execution_strings = (
+        PYTHON_EXECUTABLE_PATH,
+        "-c",
+        "import threading; threading.Event().wait()",
+    )
+    atom = ProcessExecutionAtom(execution_strings)
+    managed = ProcessExecution(atom)
+    registry = RealizationRegistry()
+    realization_id = RealizationID("foo")
+    registry.bind(realization_id, managed)
+    source = ProcessReturnCodeSource(registry, realization_id)
+
+    try:
+        assert source.poll_return_code() is None
+    finally:
+        if managed.is_running():
+            managed.kill()
+        managed.wait(timeout=5)
+        registry.release(realization_id)
+
+
+def test_process_return_code_source_rejects_unbound_realization() -> None:
+    registry = RealizationRegistry()
+    realization_id = RealizationID("foo")
+    source = ProcessReturnCodeSource(registry, realization_id)
+
+    with pytest.raises(RealizationNotBoundError):
+        source.poll_return_code()
+
+
+def test_process_return_code_source_rejects_nonprocess_realization() -> None:
+    registry = RealizationRegistry()
+    realization_id = RealizationID("foo")
+    registry.bind(realization_id, _NonProcessExecution())
+    source = ProcessReturnCodeSource(registry, realization_id)
+
+    with pytest.raises(UnsupportedProcessExecutionError):
+        source.poll_return_code()

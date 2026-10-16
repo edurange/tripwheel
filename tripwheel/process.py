@@ -14,13 +14,14 @@ from tripwheel.realization import (
     OperateRealization,
     ReleaseRealization,
     RealizationAlreadyBoundError,
+    RealizationID,
     RealizationNotBoundError,
     RealizationRegistry,
 )
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-15T22:59:59+00:00"
+__date__ = "2026-10-16T05:34:05+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -119,7 +120,10 @@ class ProcessExecution(Execution):
         self._process = subprocess.Popen(atom.command)
 
     def is_running(self) -> bool:
-        return self._process.poll() is None
+        return self.poll_return_code() is None
+
+    def poll_return_code(self) -> int | None:
+        return self._process.poll()
 
     def wait(self, timeout: float | None = None) -> int:
         return self._process.wait(timeout=timeout)
@@ -129,3 +133,18 @@ class ProcessExecution(Execution):
 
     def kill(self) -> None:
         self._process.kill()
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class ProcessReturnCodeSource:
+    """Poll a registered process execution by realization identity."""
+
+    _registry: RealizationRegistry
+    _realization_id: RealizationID
+
+    def poll_return_code(self) -> int | None:
+        if (execution := self._registry.lookup(self._realization_id)) is None:
+            raise RealizationNotBoundError(self._realization_id)
+        if not isinstance(execution, ProcessExecution):
+            raise UnsupportedProcessExecutionError(self._realization_id)
+        return execution.poll_return_code()
