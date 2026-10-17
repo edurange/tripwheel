@@ -21,7 +21,7 @@ from tripwheel.realization import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-16T05:34:05+00:00"
+__date__ = "2026-10-17T15:31:37+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -49,9 +49,12 @@ class ProcessExecutionAtom(ExecutionAtom):
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
-class ProcessTermination(ExecutionAtom):
-    """Request process termination and wait for confirmed exit."""
+class ProcessTerminationRequest(ExecutionAtom):
+    pass
 
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class ProcessTermination(ExecutionAtom):
     timeout: float | None
 
 
@@ -100,7 +103,9 @@ class ProcessEffectHandler:
             raise UnsupportedProcessEffectError(effect)
 
     def _operate(self, effect: OperateRealization) -> None:
-        if not isinstance(effect.operation, ProcessTermination):
+        if not isinstance(
+            effect.operation, (ProcessTermination, ProcessTerminationRequest)
+        ):
             raise UnsupportedProcessOperationError(effect.operation)
         if (execution := self._registry.lookup(effect.id)) is None:
             raise RealizationNotBoundError(effect.id)
@@ -108,7 +113,8 @@ class ProcessEffectHandler:
             raise UnsupportedProcessExecutionError(effect.id)
         if execution.is_running():
             execution.terminate()
-        execution.wait(timeout=effect.operation.timeout)
+        if isinstance(effect.operation, ProcessTermination):
+            execution.wait(timeout=effect.operation.timeout)
 
 
 class ProcessExecution(Execution):

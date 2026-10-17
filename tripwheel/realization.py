@@ -12,10 +12,18 @@ from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-15T22:59:11+00:00"
+__date__ = "2026-10-16T17:16:58+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
+
+
+class RealizationAlreadyBoundError(TripwheelBaseException):
+    """A realization identity already has an execution bound to it."""
+
+
+class RealizationNotBoundError(TripwheelBaseException):
+    """No execution is bound to a realization identity."""
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -38,14 +46,6 @@ class OperateRealization(PlanEffect):
 @dataclasses.dataclass(frozen=True, slots=True)
 class ReleaseRealization(PlanEffect):
     id: RealizationID
-
-
-class RealizationAlreadyBoundError(TripwheelBaseException):
-    """A realization identity already has an execution bound to it."""
-
-
-class RealizationNotBoundError(TripwheelBaseException):
-    """No execution is bound to a realization identity."""
 
 
 class RealizationRegistry:

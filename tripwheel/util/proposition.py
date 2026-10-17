@@ -9,17 +9,21 @@ import dataclasses
 import typing
 
 from tripwheel.exceptions import TripwheelBaseException
+from tripwheel.util.immutable_mapping import ImmutableMapping
+from tripwheel.util.logic import Logic, LogicalAlgebra
 from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-15T18:32:14+00:00"
+__date__ = "2026-10-17T04:21:45+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
 
 
 TVAL = typing.TypeVar("TVAL", default=bool)
+
+type FluentSource[TVAL] = collections.abc.Callable[[], TVAL]
 
 
 class UnknownAtomicPropositionError(KeyError, TripwheelBaseException):
@@ -47,7 +51,9 @@ class Proposition(abc.ABC):
 class Predicate(Symbol):
     """Symbolic property or relation used to form atomic propositions."""
 
-    def __call__(self, *terms: object) -> "AtomicProposition":
+    def __call__(
+        self, *terms: collections.abc.Hashable
+    ) -> "AtomicProposition":
         return AtomicProposition(self, terms)
 
 
@@ -56,7 +62,7 @@ class AtomicProposition(Proposition):
     """Application of a predicate to zero or more terms."""
 
     predicate: Predicate
-    terms: tuple[object, ...]
+    terms: tuple[collections.abc.Hashable, ...]
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -93,31 +99,6 @@ class Negation(Proposition):
     proposition: Proposition
 
 
-class LogicalAlgebra(abc.ABC, typing.Generic[TVAL]):
-    @abc.abstractmethod
-    def conjunction(self, *values: TVAL) -> TVAL:
-        pass
-
-    @abc.abstractmethod
-    def disjunction(self, *values: TVAL) -> TVAL:
-        pass
-
-    @abc.abstractmethod
-    def negation(self, value: TVAL) -> TVAL:
-        pass
-
-
-class BooleanAlgebra(LogicalAlgebra[bool]):
-    def conjunction(self, *values: bool) -> bool:
-        return all(values)
-
-    def disjunction(self, *values: bool) -> bool:
-        return any(values)
-
-    def negation(self, value: bool) -> bool:
-        return not value
-
-
 class Interpretation(abc.ABC, typing.Generic[TVAL]):
     @abc.abstractmethod
     def atomic_value(self, proposition: AtomicProposition) -> TVAL:
@@ -128,20 +109,23 @@ class Interpretation(abc.ABC, typing.Generic[TVAL]):
 class Valuation(Interpretation[TVAL]):
     """Interpretation defined by direct atomic-proposition assignments."""
 
-    assignments: tuple[tuple[AtomicProposition, TVAL], ...]
+    assignments: collections.abc.Mapping[AtomicProposition, TVAL]
 
     def __init__(
         self,
-        *assignments: tuple[AtomicProposition, TVAL],
-    ):
-        object.__setattr__(self, "assignments", assignments)
+        assignments: (
+            collections.abc.Mapping[AtomicProposition, TVAL]
+            | collections.abc.Iterable[tuple[AtomicProposition, TVAL]]
+        ) = (),
+    ) -> None:
+        object.__setattr__(self, "assignments", ImmutableMapping(assignments))
 
     def atomic_value(self, proposition: AtomicProposition) -> TVAL:
-        for candidate, value in self.assignments:
-            if candidate == proposition:
-                return value
-
-        raise UnknownAtomicPropositionError(proposition)
+        try:
+            value = self.assignments[proposition]
+        except KeyError as error:
+            raise UnknownAtomicPropositionError(proposition) from error
+        return value
 
 
 EMPTY_VALUATION = Valuation()
@@ -151,49 +135,25 @@ EMPTY_VALUATION = Valuation()
 class FluentInterpretation(Interpretation[TVAL]):
     """Interpretation whose atomic values are read from live sources."""
 
-    sources: tuple[
-        tuple[
-            AtomicProposition,
-            collections.abc.Callable[[], TVAL],
-        ],
-        ...,
-    ]
+    sources: collections.abc.Mapping[AtomicProposition, FluentSource[TVAL]]
 
     def __init__(
         self,
-        *sources: tuple[
-            AtomicProposition,
-            collections.abc.Callable[[], TVAL],
-        ],
-    ):
-        object.__setattr__(self, "sources", sources)
+        sources: (
+            collections.abc.Mapping[AtomicProposition, FluentSource[TVAL]]
+            | collections.abc.Iterable[
+                tuple[AtomicProposition, FluentSource[TVAL]]
+            ]
+        ) = (),
+    ) -> None:
+        object.__setattr__(self, "sources", ImmutableMapping(sources))
 
     def atomic_value(self, proposition: AtomicProposition) -> TVAL:
-        for candidate, source in self.sources:
-            if candidate == proposition:
-                return source()
-
-        raise UnknownAtomicPropositionError(proposition)
-
-
-class Satisfaction(abc.ABC, typing.Generic[TVAL]):
-    @abc.abstractmethod
-    def is_satisfied(self, value: TVAL) -> bool:
-        pass
-
-
-class BooleanSatisfaction(Satisfaction[bool]):
-    def is_satisfied(self, value: bool) -> bool:
-        return value
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class Logic(typing.Generic[TVAL]):
-    algebra: LogicalAlgebra[TVAL]
-    satisfaction: Satisfaction[TVAL]
-
-
-BOOLEAN_LOGIC = Logic(BooleanAlgebra(), BooleanSatisfaction())
+        try:
+            source = self.sources[proposition]
+        except KeyError as error:
+            raise UnknownAtomicPropositionError(proposition) from error
+        return source()
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

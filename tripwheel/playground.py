@@ -6,12 +6,15 @@
 import sys
 import time
 
+from tripwheel.driver import PlanExecutionID, SerialDriver
 from tripwheel.plan import (
     Plan,
     PlanAction,
     PlanArc,
     PlanNode,
+    PlanNodeGroup,
     PlanNodeID,
+    PlanNodeLabel,
     PlanTrigger,
     TriggerMode,
 )
@@ -31,8 +34,14 @@ from tripwheel.realization import (
     RealizationRegistry,
 )
 from tripwheel.runtime import PlanExecution
+from tripwheel.service import (
+    Service,
+    ServiceDefinition,
+    ServiceID,
+    ServiceStateLabel,
+)
+from tripwheel.util.logic import BOOLEAN_LOGIC
 from tripwheel.util.proposition import (
-    BOOLEAN_LOGIC,
     EMPTY_VALUATION,
     Conjunction,
     ConstantProposition,
@@ -45,74 +54,13 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-16T06:11:21+00:00"
+__date__ = "2026-10-17T19:16:18+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
 
 
-# Run child programs with the same Python interpreter as this playground
 PYTHON_EXECUTABLE_PATH = sys.executable
-
-
-def demo_logical_context_evaluates_assigned_atomic_proposition() -> None:
-    print("Demo: LogicalContext evaluates an assigned atomic proposition")
-    foo_predicate = Predicate("Foo")
-    proposition = foo_predicate("bar")
-    canonical_value = True
-    context = LogicalContext(
-        BOOLEAN_LOGIC, Valuation((proposition, canonical_value))
-    )
-
-    observed_value = context.evaluate(proposition)
-
-    print(f"{canonical_value=}")
-    print(f"{observed_value=}")
-    success = observed_value == canonical_value
-    eq_string = "=="
-    if not success:
-        eq_string = "!="
-    print("observed_value " + eq_string + " canonical_value")
-
-    print(f"({type(context).__name__}): ", end="")
-    if success:
-        print("Atomic proposition has its assigned truth value")
-    else:
-        print("Atomic proposition differs from its assigned truth value")
-    print()
-
-
-def demo_plan_execution_advances_to_action_destination_node() -> None:
-    print("Demo: PlanExecution advances to an action's destination node")
-    initial_node_id = PlanNodeID("foo")
-    destination_node_id = PlanNodeID("bar")
-    action = PlanAction("baz")
-    plan = Plan(
-        nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
-        arcs=(PlanArc(initial_node_id, destination_node_id, action),),
-        initial=initial_node_id,
-    )
-    execution = PlanExecution(
-        plan, LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
-    )
-
-    execution.apply_action(action)
-    observed_node_id = execution.current_node_id
-
-    print(f"{destination_node_id=}")
-    print(f"{observed_node_id=}")
-    success = observed_node_id == destination_node_id
-    eq_string = "=="
-    if not success:
-        eq_string = "!="
-    print("observed_node_id " + eq_string + " destination_node_id")
-
-    print(f"({type(execution).__name__}): ", end="")
-    if success:
-        print("Action advances to the destination node")
-    else:
-        print("Action did not advance to the destination node")
-    print()
 
 
 class _MutableValue:
@@ -128,7 +76,7 @@ def demo_fluent_interpretation_reflects_changed_source_value() -> None:
     predicate = Predicate("Foo")
     proposition = predicate("bar")
     mutable_value = _MutableValue(False)
-    interpretation = FluentInterpretation((proposition, mutable_value.read))
+    interpretation = FluentInterpretation({proposition: mutable_value.read})
     context = LogicalContext(BOOLEAN_LOGIC, interpretation)
 
     context.evaluate(proposition)
@@ -149,6 +97,33 @@ def demo_fluent_interpretation_reflects_changed_source_value() -> None:
         print("Re-evaluation reflects the changed source value")
     else:
         print("Re-evaluation did not reflect the changed source value")
+    print()
+
+
+def demo_logical_context_evaluates_assigned_atomic_proposition() -> None:
+    print("Demo: LogicalContext evaluates an assigned atomic proposition")
+    foo_predicate = Predicate("Foo")
+    proposition = foo_predicate("bar")
+    canonical_value = True
+    context = LogicalContext(
+        BOOLEAN_LOGIC, Valuation({proposition: canonical_value})
+    )
+
+    observed_value = context.evaluate(proposition)
+
+    print(f"{canonical_value=}")
+    print(f"{observed_value=}")
+    success = observed_value == canonical_value
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_value " + eq_string + " canonical_value")
+
+    print(f"({type(context).__name__}): ", end="")
+    if success:
+        print("Atomic proposition has its assigned truth value")
+    else:
+        print("Atomic proposition differs from its assigned truth value")
     print()
 
 
@@ -204,38 +179,45 @@ def demo_logical_context_evaluates_disjunction_with_true_operand() -> None:
     print()
 
 
-def demo_plan_execution_rejects_action_with_unsatisfied_guard() -> None:
-    print("Demo: PlanExecution rejects an action with an unsatisfied guard")
+def demo_plan_execution_advances_on_polled_rising_edge() -> None:
+    print("Demo: PlanExecution advances when an edge is detected upon polling")
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
     action = PlanAction("baz")
-    guard = ConstantProposition(False)
-    arc = PlanArc(initial_node_id, destination_node_id, action, guard=guard)
+    predicate = Predicate("Qux")
+    proposition = predicate("quux")
+    mutable_value = _MutableValue(False)
+    interpretation = FluentInterpretation({proposition: mutable_value.read})
+    trigger = PlanTrigger(proposition, TriggerMode.POLLED_EDGE)
+    arc = PlanArc(
+        initial_node_id, destination_node_id, action, trigger=trigger
+    )
     plan = Plan(
         nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
         arcs=(arc,),
         initial=initial_node_id,
     )
     execution = PlanExecution(
-        plan, LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+        plan, LogicalContext(BOOLEAN_LOGIC, interpretation)
     )
 
-    execution.apply_action(action)
+    mutable_value.value = True
+    execution.apply_triggered_action()
     observed_node_id = execution.current_node_id
 
-    print(f"{initial_node_id=}")
+    print(f"{destination_node_id=}")
     print(f"{observed_node_id=}")
-    success = observed_node_id == initial_node_id
+    success = observed_node_id == destination_node_id
     eq_string = "=="
     if not success:
         eq_string = "!="
-    print("observed_node_id " + eq_string + " initial_node_id")
+    print("observed_node_id " + eq_string + " destination_node_id")
 
     print(f"({type(execution).__name__}): ", end="")
     if success:
-        print("Unsatisfied guard prevents traversal")
+        print("Observed rising edge advances to the destination node")
     else:
-        print("Action advanced despite an unsatisfied guard")
+        print("Rising edge did not advance to the destination node")
     print()
 
 
@@ -276,6 +258,39 @@ def demo_plan_execution_advances_on_satisfied_level_trigger() -> None:
     print()
 
 
+def demo_plan_execution_advances_to_action_destination_node() -> None:
+    print("Demo: PlanExecution advances to an action's destination node")
+    initial_node_id = PlanNodeID("foo")
+    destination_node_id = PlanNodeID("bar")
+    action = PlanAction("baz")
+    plan = Plan(
+        nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
+        arcs=(PlanArc(initial_node_id, destination_node_id, action),),
+        initial=initial_node_id,
+    )
+    execution = PlanExecution(
+        plan, LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+    )
+
+    execution.apply_action(action)
+    observed_node_id = execution.current_node_id
+
+    print(f"{destination_node_id=}")
+    print(f"{observed_node_id=}")
+    success = observed_node_id == destination_node_id
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_node_id " + eq_string + " destination_node_id")
+
+    print(f"({type(execution).__name__}): ", end="")
+    if success:
+        print("Action advances to the destination node")
+    else:
+        print("Action did not advance to the destination node")
+    print()
+
+
 def demo_plan_execution_ignores_initially_satisfied_edge_condition() -> None:
     print("Demo: PlanExecution ignores an initially satisfied edge condition")
     initial_node_id = PlanNodeID("foo")
@@ -313,111 +328,38 @@ def demo_plan_execution_ignores_initially_satisfied_edge_condition() -> None:
     print()
 
 
-def demo_plan_execution_advances_on_polled_rising_edge() -> None:
-    print("Demo: PlanExecution advances when an edge is detected upon polling")
+def demo_plan_execution_rejects_action_with_unsatisfied_guard() -> None:
+    print("Demo: PlanExecution rejects an action with an unsatisfied guard")
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
     action = PlanAction("baz")
-    predicate = Predicate("Qux")
-    proposition = predicate("quux")
-    mutable_value = _MutableValue(False)
-    interpretation = FluentInterpretation((proposition, mutable_value.read))
-    trigger = PlanTrigger(proposition, TriggerMode.POLLED_EDGE)
-    arc = PlanArc(
-        initial_node_id, destination_node_id, action, trigger=trigger
-    )
+    guard = ConstantProposition(False)
+    arc = PlanArc(initial_node_id, destination_node_id, action, guard=guard)
     plan = Plan(
         nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
         arcs=(arc,),
         initial=initial_node_id,
     )
     execution = PlanExecution(
-        plan, LogicalContext(BOOLEAN_LOGIC, interpretation)
+        plan, LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
     )
 
-    mutable_value.value = True
-    execution.apply_triggered_action()
+    execution.apply_action(action)
     observed_node_id = execution.current_node_id
 
-    print(f"{destination_node_id=}")
+    print(f"{initial_node_id=}")
     print(f"{observed_node_id=}")
-    success = observed_node_id == destination_node_id
+    success = observed_node_id == initial_node_id
     eq_string = "=="
     if not success:
         eq_string = "!="
-    print("observed_node_id " + eq_string + " destination_node_id")
+    print("observed_node_id " + eq_string + " initial_node_id")
 
     print(f"({type(execution).__name__}): ", end="")
     if success:
-        print("Observed rising edge advances to the destination node")
+        print("Unsatisfied guard prevents traversal")
     else:
-        print("Rising edge did not advance to the destination node")
-    print()
-
-
-def demo_process_execution_reports_child_exit_status() -> None:
-    print("Demo: ProcessExecution reports a child process's exit status")
-    canonical_exit_code = 7
-    execution_strings = (
-        PYTHON_EXECUTABLE_PATH,
-        "-c",
-        f"raise SystemExit({canonical_exit_code})",
-    )
-    atom = ProcessExecutionAtom(execution_strings)
-    execution = ProcessExecution(atom)
-
-    try:
-        observed_exit_code = execution.wait(timeout=5)
-    finally:
-        if execution.is_running():
-            execution.kill()
-            execution.wait(timeout=5)
-
-    print(f"{canonical_exit_code=}")
-    print(f"{observed_exit_code=}")
-    success = observed_exit_code == canonical_exit_code
-    eq_string = "=="
-    if not success:
-        eq_string = "!="
-    print("observed_exit_code " + eq_string + " canonical_exit_code")
-
-    print(f"({type(execution).__name__}): ", end="")
-    if success:
-        print("Child process exit status is reported correctly")
-    else:
-        print("Child process exit status differs from the supplied value")
-    print()
-
-
-def demo_realization_registry_preserves_execution_identity_on_lookup() -> None:
-    print("Demo: RealizationRegistry retrieves the same execution object")
-    execution_strings = (PYTHON_EXECUTABLE_PATH, "-c", "pass")
-    atom = ProcessExecutionAtom(execution_strings)
-    execution = ProcessExecution(atom)
-    registry = RealizationRegistry()
-    realization_id = RealizationID("foo")
-
-    try:
-        registry.bind(realization_id, execution)
-        observed_execution = registry.lookup(realization_id)
-    finally:
-        if execution.is_running():
-            execution.kill()
-        execution.wait(timeout=5)
-
-    print(f"{execution=}")
-    print(f"{observed_execution=}")
-    success = observed_execution is execution
-    identity_string = "is"
-    if not success:
-        identity_string = "is not"
-    print("observed_execution " + identity_string + " execution")
-
-    print(f"({type(registry).__name__}): ", end="")
-    if success:
-        print("Lookup retrieves the original execution object")
-    else:
-        print("Lookup returned a different execution object")
+        print("Action advanced despite an unsatisfied guard")
     print()
 
 
@@ -467,6 +409,42 @@ def demo_plan_execution_retains_process_realization() -> None:
     print()
 
 
+def demo_process_effect_handler_releases_registered_execution() -> None:
+    print("Demo: ProcessEffectHandler releases a registered execution")
+    execution_strings = (PYTHON_EXECUTABLE_PATH, "-c", "pass")
+    atom = ProcessExecutionAtom(execution_strings)
+    execution = ProcessExecution(atom)
+    registry = RealizationRegistry()
+    realization_id = RealizationID("foo")
+    registry.bind(realization_id, execution)
+    handler = ProcessEffectHandler(registry)
+    effect = ReleaseRealization(realization_id)
+    expected_binding = None
+
+    try:
+        handler.apply(effect)
+        observed_binding = registry.lookup(realization_id)
+    finally:
+        if execution.is_running():
+            execution.kill()
+        execution.wait(timeout=5)
+
+    print(f"{expected_binding=}")
+    print(f"{observed_binding=}")
+    success = observed_binding is expected_binding
+    identity_string = "is"
+    if not success:
+        identity_string = "is not"
+    print("observed_binding " + identity_string + " expected_binding")
+
+    print(f"({type(handler).__name__}): ", end="")
+    if success:
+        print("Release removed the realization binding")
+    else:
+        print("Realization binding was retained")
+    print()
+
+
 def demo_process_effect_handler_terminates_registered_process() -> None:
     print("Demo: ProcessEffectHandler terminates a registered process")
     execution_strings = (
@@ -508,42 +486,6 @@ def demo_process_effect_handler_terminates_registered_process() -> None:
     print()
 
 
-def demo_process_effect_handler_releases_registered_execution() -> None:
-    print("Demo: ProcessEffectHandler releases a registered execution")
-    execution_strings = (PYTHON_EXECUTABLE_PATH, "-c", "pass")
-    atom = ProcessExecutionAtom(execution_strings)
-    execution = ProcessExecution(atom)
-    registry = RealizationRegistry()
-    realization_id = RealizationID("foo")
-    registry.bind(realization_id, execution)
-    handler = ProcessEffectHandler(registry)
-    effect = ReleaseRealization(realization_id)
-    expected_binding = None
-
-    try:
-        handler.apply(effect)
-        observed_binding = registry.lookup(realization_id)
-    finally:
-        if execution.is_running():
-            execution.kill()
-        execution.wait(timeout=5)
-
-    print(f"{expected_binding=}")
-    print(f"{observed_binding=}")
-    success = observed_binding is expected_binding
-    identity_string = "is"
-    if not success:
-        identity_string = "is not"
-    print("observed_binding " + identity_string + " expected_binding")
-
-    print(f"({type(handler).__name__}): ", end="")
-    if success:
-        print("Release removed the realization binding")
-    else:
-        print("Realization binding was retained")
-    print()
-
-
 def demo_process_execution_polls_child_exit_code() -> None:
     print("Demo: ProcessExecution polls a child process's exit code")
     canonical_exit_code = 7
@@ -579,6 +521,40 @@ def demo_process_execution_polls_child_exit_code() -> None:
         print("Polling observed the child process exit code")
     else:
         print("Polling did not observe the expected exit code")
+    print()
+
+
+def demo_process_execution_reports_child_exit_status() -> None:
+    print("Demo: ProcessExecution reports a child process's exit status")
+    canonical_exit_code = 7
+    execution_strings = (
+        PYTHON_EXECUTABLE_PATH,
+        "-c",
+        f"raise SystemExit({canonical_exit_code})",
+    )
+    atom = ProcessExecutionAtom(execution_strings)
+    execution = ProcessExecution(atom)
+
+    try:
+        observed_exit_code = execution.wait(timeout=5)
+    finally:
+        if execution.is_running():
+            execution.kill()
+            execution.wait(timeout=5)
+
+    print(f"{canonical_exit_code=}")
+    print(f"{observed_exit_code=}")
+    success = observed_exit_code == canonical_exit_code
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_exit_code " + eq_string + " canonical_exit_code")
+
+    print(f"({type(execution).__name__}): ", end="")
+    if success:
+        print("Child process exit status is reported correctly")
+    else:
+        print("Child process exit status differs from the supplied value")
     print()
 
 
@@ -622,20 +598,321 @@ def demo_process_return_code_source_polls_registered_execution() -> None:
     print()
 
 
+def demo_realization_registry_preserves_execution_identity_on_lookup() -> None:
+    print("Demo: RealizationRegistry retrieves the same execution object")
+    execution_strings = (PYTHON_EXECUTABLE_PATH, "-c", "pass")
+    atom = ProcessExecutionAtom(execution_strings)
+    execution = ProcessExecution(atom)
+    registry = RealizationRegistry()
+    realization_id = RealizationID("foo")
+
+    try:
+        registry.bind(realization_id, execution)
+        observed_execution = registry.lookup(realization_id)
+    finally:
+        if execution.is_running():
+            execution.kill()
+        execution.wait(timeout=5)
+
+    print(f"{execution=}")
+    print(f"{observed_execution=}")
+    success = observed_execution is execution
+    identity_string = "is"
+    if not success:
+        identity_string = "is not"
+    print("observed_execution " + identity_string + " execution")
+
+    print(f"({type(registry).__name__}): ", end="")
+    if success:
+        print("Lookup retrieves the original execution object")
+    else:
+        print("Lookup returned a different execution object")
+    print()
+
+
+def demo_serial_driver_advances_two_plans_after_shared_fact_changes() -> None:
+    print("Demo: SerialDriver advances two plans after a shared fact changes")
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    fact = _MutableValue(False)
+    interpretation = FluentInterpretation({proposition: fact.read})
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    trigger = PlanTrigger(proposition, TriggerMode.LEVEL)
+
+    first_action = PlanAction("quux")
+    first_initial_id = PlanNodeID("baz")
+    first_destination_id = PlanNodeID("qux")
+    first_arc = PlanArc(
+        first_initial_id,
+        first_destination_id,
+        first_action,
+        trigger=trigger,
+    )
+    first_plan = Plan(
+        nodes=(PlanNode(first_initial_id), PlanNode(first_destination_id)),
+        arcs=(first_arc,),
+        initial=first_initial_id,
+    )
+
+    second_action = PlanAction("garply")
+    second_initial_id = PlanNodeID("corge")
+    second_destination_id = PlanNodeID("grault")
+    second_arc = PlanArc(
+        second_initial_id,
+        second_destination_id,
+        second_action,
+        trigger=trigger,
+    )
+    second_plan = Plan(
+        nodes=(PlanNode(second_initial_id), PlanNode(second_destination_id)),
+        arcs=(second_arc,),
+        initial=second_initial_id,
+    )
+
+    first_execution_id = PlanExecutionID("waldo")
+    second_execution_id = PlanExecutionID("fred")
+    driver = SerialDriver()
+    driver.create_execution(first_execution_id, first_plan, context)
+    driver.create_execution(second_execution_id, second_plan, context)
+
+    fact.value = True
+    driver.notify_change()
+    observed_first_node_id = driver.current_node_id(first_execution_id)
+    observed_second_node_id = driver.current_node_id(second_execution_id)
+
+    print(f"{observed_first_node_id=}")
+    print(f"{first_destination_id=}")
+    first_success = observed_first_node_id == first_destination_id
+    eq_string = "=="
+    if not first_success:
+        eq_string = "!="
+    print("observed_first_node_id " + eq_string + " first_destination_id")
+
+    print(f"{observed_second_node_id=}")
+    print(f"{second_destination_id=}")
+    second_success = observed_second_node_id == second_destination_id
+    eq_string = "=="
+    if not second_success:
+        eq_string = "!="
+    print("observed_second_node_id " + eq_string + " second_destination_id")
+
+    success = first_success and second_success
+    print(f"({type(driver).__name__}): ", end="")
+    if success:
+        print("Both plans advanced in response to the shared fact")
+    else:
+        print("The plans did not both advance as expected")
+    print()
+
+
+def demo_serial_driver_notifies_subscribed_execution() -> None:
+    print("Demo: SerialDriver responds to a subscribed change")
+    foo_predicate = Predicate("Foo")
+    foo_bar_proposition = foo_predicate("bar")
+    baz_predicate = Predicate("Baz")
+    baz_qux_proposition = baz_predicate("qux")
+    foo_bar_fact = _MutableValue(False)
+    baz_qux_fact = _MutableValue(False)
+    interpretation = FluentInterpretation(
+        {
+            foo_bar_proposition: foo_bar_fact.read,
+            baz_qux_proposition: baz_qux_fact.read,
+        }
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+
+    first_initial_id = PlanNodeID("initial-first")
+    first_final_id = PlanNodeID("final-first")
+    first_action = PlanAction("first-action")
+    first_trigger = PlanTrigger(foo_bar_proposition)
+    first_arc = PlanArc(
+        first_initial_id, first_final_id, first_action, trigger=first_trigger
+    )
+    first_plan = Plan(
+        nodes=(PlanNode(first_initial_id), PlanNode(first_final_id)),
+        arcs=(first_arc,),
+        initial=first_initial_id,
+    )
+
+    second_initial_id = PlanNodeID("initial-second")
+    second_final_id = PlanNodeID("final-second")
+    second_action = PlanAction("second-action")
+    second_trigger = PlanTrigger(baz_qux_proposition)
+    second_arc = PlanArc(
+        second_initial_id,
+        second_final_id,
+        second_action,
+        trigger=second_trigger,
+    )
+    second_plan = Plan(
+        nodes=(PlanNode(second_initial_id), PlanNode(second_final_id)),
+        arcs=(second_arc,),
+        initial=second_initial_id,
+    )
+
+    first_execution_id = PlanExecutionID("first")
+    second_execution_id = PlanExecutionID("second")
+    driver = SerialDriver()
+    driver.create_execution(
+        first_execution_id,
+        first_plan,
+        context,
+        change_keys=(foo_bar_proposition,),
+    )
+    driver.create_execution(
+        second_execution_id,
+        second_plan,
+        context,
+        change_keys=(baz_qux_proposition,),
+    )
+
+    foo_bar_fact.value = True
+    baz_qux_fact.value = True
+    driver.notify_change((foo_bar_proposition,))
+    observed_first_node_id = driver.current_node_id(first_execution_id)
+    observed_second_node_id = driver.current_node_id(second_execution_id)
+
+    print(f"{first_final_id=}")
+    print(f"{observed_first_node_id=}")
+    first_success = observed_first_node_id == first_final_id
+    eq_string = "=="
+    if not first_success:
+        eq_string = "!="
+    print("observed_first_node_id " + eq_string + " first_final_id")
+
+    print(f"{second_initial_id=}")
+    print(f"{observed_second_node_id=}")
+    second_success = observed_second_node_id == second_initial_id
+    eq_string = "=="
+    if not second_success:
+        eq_string = "!="
+    print("observed_second_node_id " + eq_string + " second_initial_id")
+
+    success = first_success and second_success
+    print(f"({type(driver).__name__}): ", end="")
+    if success:
+        print("Only the subscribed execution advanced")
+    else:
+        print("Selective notification did not produce the expected states")
+    print()
+
+
+def demo_service_advances_on_exposed_control() -> None:
+    print("Demo: Service advances on an exposed control")
+    stopped_id = PlanNodeID("stopped")
+    running_id = PlanNodeID("running")
+    finished_id = PlanNodeID("finished")
+    start_action = PlanAction("start")
+    finish_action = PlanAction("finish")
+    start_arc = PlanArc(stopped_id, running_id, start_action)
+    finish_arc = PlanArc(running_id, finished_id, finish_action)
+    plan = Plan(
+        nodes=(
+            PlanNode(stopped_id),
+            PlanNode(running_id),
+            PlanNode(finished_id),
+        ),
+        arcs=(start_arc, finish_arc),
+        initial=stopped_id,
+    )
+    service_id = ServiceID("worker")
+    execution_id = PlanExecutionID("worker-execution")
+    definition = ServiceDefinition(service_id, plan, controls=(start_action,))
+    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+    driver = SerialDriver()
+    service = Service(definition, driver, execution_id, context)
+
+    service.request_control(start_action)
+    observed_node_id = service.current_node_id()
+
+    print(f"{running_id=}")
+    print(f"{observed_node_id=}")
+    success = observed_node_id == running_id
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_node_id " + eq_string + " running_id")
+
+    print(f"({type(service).__name__}): ", end="")
+    if success:
+        print("Exposed control advances the service to its running state")
+    else:
+        print("Exposed control did not advance to the running state")
+    print()
+
+
+def demo_service_reports_overlapping_state_labels() -> None:
+    print("Demo: Service reports overlapping state-group labels")
+    initial_id = PlanNodeID("initial")
+    running_id = PlanNodeID("running")
+    action = PlanAction("start")
+    arc = PlanArc(initial_id, running_id, action)
+    operational_group_label = PlanNodeLabel("operational")
+    degraded_group_label = PlanNodeLabel("degraded")
+    operational_group = PlanNodeGroup(operational_group_label, (running_id,))
+    degraded_group = PlanNodeGroup(degraded_group_label, (running_id,))
+    plan = Plan(
+        nodes=(PlanNode(initial_id), PlanNode(running_id)),
+        arcs=(arc,),
+        initial=initial_id,
+        node_groups=(operational_group, degraded_group),
+    )
+    available_label = ServiceStateLabel("available")
+    degraded_label = ServiceStateLabel("degraded")
+    group_state_labels = {
+        operational_group_label: available_label,
+        degraded_group_label: degraded_label,
+    }
+    service_id = ServiceID("worker")
+    execution_id = PlanExecutionID("worker-execution")
+    definition = ServiceDefinition(
+        service_id,
+        plan,
+        controls=(action,),
+        group_state_labels=group_state_labels,
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+    driver = SerialDriver()
+    service = Service(definition, driver, execution_id, context)
+    expected_labels = (available_label, degraded_label)
+
+    service.request_control(action)
+    observed_labels = service.state_labels()
+
+    print(f"{expected_labels=}")
+    print(f"{observed_labels=}")
+    success = observed_labels == expected_labels
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_labels " + eq_string + " expected_labels")
+
+    print(f"({type(service).__name__}): ", end="")
+    if success:
+        print("Both overlapping classifications are reported")
+    else:
+        print("Overlapping state classifications were not preserved")
+    print()
+
+
 if __name__ == "__main__":
     demo_logical_context_evaluates_assigned_atomic_proposition()
-    demo_plan_execution_advances_to_action_destination_node()
     demo_fluent_interpretation_reflects_changed_source_value()
     demo_logical_context_evaluates_conjunction_with_false_operand()
     demo_logical_context_evaluates_disjunction_with_true_operand()
-    demo_plan_execution_rejects_action_with_unsatisfied_guard()
-    demo_plan_execution_advances_on_satisfied_level_trigger()
-    demo_plan_execution_ignores_initially_satisfied_edge_condition()
     demo_plan_execution_advances_on_polled_rising_edge()
-    demo_process_execution_reports_child_exit_status()
-    demo_realization_registry_preserves_execution_identity_on_lookup()
+    demo_plan_execution_advances_on_satisfied_level_trigger()
+    demo_plan_execution_advances_to_action_destination_node()
+    demo_plan_execution_ignores_initially_satisfied_edge_condition()
+    demo_plan_execution_rejects_action_with_unsatisfied_guard()
     demo_plan_execution_retains_process_realization()
     demo_process_effect_handler_terminates_registered_process()
     demo_process_effect_handler_releases_registered_execution()
     demo_process_execution_polls_child_exit_code()
+    demo_process_execution_reports_child_exit_status()
     demo_process_return_code_source_polls_registered_execution()
+    demo_realization_registry_preserves_execution_identity_on_lookup()
+    demo_serial_driver_advances_two_plans_after_shared_fact_changes()
+    demo_serial_driver_notifies_subscribed_execution()
+    demo_service_advances_on_exposed_control()
+    demo_service_reports_overlapping_state_labels()
