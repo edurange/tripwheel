@@ -14,7 +14,7 @@ from tripwheel.util.proposition import LogicalContext
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-18T19:32:22+00:00"
+__date__ = "2026-10-18T20:07:01+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -49,7 +49,9 @@ class Coordinator:
         apply_effect: typing.Callable[[PlanEffect], None] | None = None,
         change_keys: collections.abc.Iterable[collections.abc.Hashable] = (),
     ) -> CoordinatorKey:
-        selected_driver = self.default_driver if driver is None else driver
+        selected_driver = driver
+        if selected_driver is None:
+            selected_driver = self.default_driver
         selected_driver.create_execution(
             execution_id, plan, context, apply_effect, change_keys
         )
@@ -67,7 +69,9 @@ class Coordinator:
         apply_effect: typing.Callable[[PlanEffect], None] | None = None,
         change_keys: collections.abc.Iterable[collections.abc.Hashable] = (),
     ) -> Service:
-        selected_driver = self.default_driver if driver is None else driver
+        selected_driver = driver
+        if selected_driver is None:
+            selected_driver = self.default_driver
         selected_id = execution_id
         if selected_id is None:
             selected_id = PlanExecutionID(definition.id.value)

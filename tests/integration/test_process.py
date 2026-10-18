@@ -51,7 +51,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-18T19:30:59+00:00"
+__date__ = "2026-10-18T20:06:44+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -338,10 +338,12 @@ def test_observed_process_failure_controls_plan_transition(
     try:
         assert managed.wait(timeout=5) == exit_code
         selected_arc = execution.apply_triggered_action()
-        expected_arc = arc if should_advance else None
-        expected_node_id = (
-            failure_node_id if should_advance else initial_node_id
-        )
+        if should_advance:
+            expected_arc = arc
+            expected_node_id = failure_node_id
+        else:
+            expected_arc = None
+            expected_node_id = initial_node_id
         assert selected_arc == expected_arc
         assert execution.current_node_id == expected_node_id
     finally:

@@ -5,7 +5,7 @@
 
 import sys
 
-from tripwheel.driver import PlanExecutionID, SerialDriver
+from tripwheel.coordinator import Coordinator
 from tripwheel.plan import Plan, PlanAction, PlanArc, PlanNode, PlanNodeID
 from tripwheel.process import (
     ProcessEffectHandler,
@@ -17,16 +17,11 @@ from tripwheel.realization import (
     RealizationID,
     RealizationRegistry,
 )
-from tripwheel.service import (
-    Service,
-    ServiceDefinition,
-    ServiceID,
-    ServiceStateLabel,
-)
+from tripwheel.service import ServiceDefinition, ServiceID, ServiceStateLabel
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-18T18:50:23+00:00"
+__date__ = "2026-10-18T19:55:24+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -90,21 +85,17 @@ def test_application_composes_required_and_selected_services() -> None:
     worker_realization_id = RealizationID(worker_id.value)
     worker_acquisition = worker_definition.plan.arcs[0].effect
 
-    driver = SerialDriver()
+    coordinator = Coordinator()
     registry = RealizationRegistry()
     handler = ProcessEffectHandler(registry)
-    infrastructure = Service(
-        infrastructure_definition,
-        driver,
-        PlanExecutionID("infrastructure-execution"),
-    )
-    worker = Service(
+
+    infrastructure = coordinator.add_service(infrastructure_definition)
+    worker = coordinator.add_service(
         worker_definition,
-        driver,
-        PlanExecutionID("worker-execution"),
         apply_effect=handler.apply,
     )
 
+    assert coordinator.services() == (infrastructure, worker)
     assert isinstance(worker_acquisition, AcquireRealization)
     assert isinstance(worker_acquisition.atom, ProcessExecutionAtom)
     assert worker_acquisition.atom.command[-1] == bus_endpoint
