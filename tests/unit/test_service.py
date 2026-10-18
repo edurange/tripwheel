@@ -25,16 +25,11 @@ from tripwheel.service import (
     ServiceStateLabel,
 )
 from tripwheel.util.logic import BOOLEAN_LOGIC
-from tripwheel.util.proposition import (
-    EMPTY_VALUATION,
-    LogicalContext,
-    Predicate,
-    Valuation,
-)
+from tripwheel.util.proposition import LogicalContext, Predicate, Valuation
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-17T20:53:16+00:00"
+__date__ = "2026-10-18T18:03:52+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -65,8 +60,7 @@ def test_service_controls_expose_only_selected_plan_actions() -> None:
         service_id, plan, controls=(start_action, stop_action)
     )
     driver = SerialDriver()
-    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
-    service = Service(definition, driver, execution_id, context)
+    service = Service(definition, driver, execution_id)
 
     assert service.id == service_id
     assert service.request_control(start_action) == start_arc
@@ -161,8 +155,7 @@ def test_service_state_labels_combine_node_and_terminal_groups() -> None:
     )
     driver = SerialDriver()
     execution_id = PlanExecutionID("worker-execution")
-    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
-    service = Service(definition, driver, execution_id, context)
+    service = Service(definition, driver, execution_id)
 
     assert service.state_labels() == ()
     assert driver.request_action(execution_id, action) == arc
@@ -204,8 +197,7 @@ def test_service_state_labels_grouped_and_overlapping_nodes() -> None:
     )
     driver = SerialDriver()
     execution_id = PlanExecutionID("worker-execution")
-    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
-    service = Service(definition, driver, execution_id, context)
+    service = Service(definition, driver, execution_id)
 
     assert service.state_labels() == ()
     assert driver.request_action(execution_id, start_action) == start_arc
@@ -235,8 +227,7 @@ def test_service_state_summary_reads_execution_state() -> None:
     )
     driver = SerialDriver()
     execution_id = PlanExecutionID("worker-execution")
-    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
-    service = Service(definition, driver, execution_id, context)
+    service = Service(definition, driver, execution_id)
 
     assert service.current_node_id() == initial_id
     assert service.state_labels() == (initial_label,)

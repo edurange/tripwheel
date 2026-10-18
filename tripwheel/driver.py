@@ -16,7 +16,7 @@ from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-17T04:46:19+00:00"
+__date__ = "2026-10-18T17:53:38+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -55,7 +55,7 @@ class SerialDriver:
         self,
         execution_id: PlanExecutionID,
         plan: Plan,
-        logic: LogicalContext[TVAL],
+        logic: LogicalContext[TVAL] | None = None,
         apply_effect: typing.Callable[[PlanEffect], None] | None = None,
         change_keys: collections.abc.Iterable[collections.abc.Hashable] = (),
     ) -> None:

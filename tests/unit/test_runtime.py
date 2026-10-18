@@ -27,7 +27,7 @@ from tripwheel.realization import (
     RealizationID,
     RealizationRegistry,
 )
-from tripwheel.runtime import PlanExecution
+from tripwheel.runtime import PlanExecution, PlanLogicalContextMissingError
 from tripwheel.util.logic import BOOLEAN_LOGIC
 from tripwheel.util.proposition import (
     EMPTY_VALUATION,
@@ -39,7 +39,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-17T18:09:45+00:00"
+__date__ = "2026-10-18T19:20:42+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -94,36 +94,30 @@ def _two_node_plan(arc: PlanArc) -> Plan:
     return plan
 
 
-def test_apply_action_ignores_unavailable_action(
-    empty_context: LogicalContext[bool],
-) -> None:
+def test_apply_action_ignores_unavailable_action() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
     arc = PlanArc(initial_node_id, destination_node_id, PlanAction("baz"))
     plan = _two_node_plan(arc)
-    execution = PlanExecution(plan, empty_context)
+    execution = PlanExecution(plan)
 
     assert execution.apply_action(PlanAction("qux")) is None
     assert execution.current_node_id == initial_node_id
 
 
-def test_apply_action_traverses_matching_arc(
-    empty_context: LogicalContext[bool],
-) -> None:
+def test_apply_action_traverses_matching_arc() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
     action = PlanAction("baz")
     arc = PlanArc(initial_node_id, destination_node_id, action)
     plan = _two_node_plan(arc)
-    execution = PlanExecution(plan, empty_context)
+    execution = PlanExecution(plan)
 
     assert execution.apply_action(action) == arc
     assert execution.current_node_id == destination_node_id
 
 
-def test_execution_recognizes_declared_terminal_node(
-    empty_context: LogicalContext[bool],
-) -> None:
+def test_execution_recognizes_declared_terminal_node() -> None:
     initial_node_id = PlanNodeID("foo")
     terminal_node_id = PlanNodeID("bar")
     arc = PlanArc(initial_node_id, terminal_node_id, PlanAction("baz"))
@@ -133,16 +127,14 @@ def test_execution_recognizes_declared_terminal_node(
         initial=initial_node_id,
         terminal_node_ids=(terminal_node_id,),
     )
-    execution = PlanExecution(plan, empty_context)
+    execution = PlanExecution(plan)
 
     assert execution.is_terminal() is False
     assert execution.apply_action(arc.action) == arc
     assert execution.is_terminal() is True
 
 
-def test_failed_destination_entry_preserves_acquired_realization(
-    empty_context: LogicalContext[bool],
-) -> None:
+def test_failed_destination_entry_preserves_acquired_realization() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
     final_node_id = PlanNodeID("baz")
@@ -187,9 +179,7 @@ def test_failed_destination_entry_preserves_acquired_realization(
     assert registry.lookup(request.id) is acquired
 
 
-def test_failed_realization_leaves_recovery_action_available(
-    empty_context: LogicalContext[bool],
-) -> None:
+def test_failed_realization_leaves_recovery_action_available() -> None:
     initial_node_id = PlanNodeID("foo")
     active_node_id = PlanNodeID("bar")
     recovery_node_id = PlanNodeID("baz")
@@ -213,7 +203,7 @@ def test_failed_realization_leaves_recovery_action_available(
         initial=initial_node_id,
     )
 
-    execution = PlanExecution(plan, empty_context, _fail_acquisition)
+    execution = PlanExecution(plan, apply_effect=_fail_acquisition)
 
     with pytest.raises(PlanEffectApplicationError) as caught:
         execution.apply_action(launch_action)
@@ -222,6 +212,17 @@ def test_failed_realization_leaves_recovery_action_available(
     assert execution.current_node_id == initial_node_id
     assert execution.apply_action(recovery_action) == recovery_arc
     assert execution.current_node_id == recovery_node_id
+
+
+def test_guard_requires_context_at_construction() -> None:
+    initial_id = PlanNodeID("foo")
+    final_id = PlanNodeID("bar")
+    guard = ConstantProposition(True)
+    arc = PlanArc(initial_id, final_id, PlanAction("baz"), guard=guard)
+    plan = _two_node_plan(arc)
+
+    with pytest.raises(PlanLogicalContextMissingError):
+        PlanExecution(plan)
 
 
 def test_initially_satisfied_polled_edge_does_not_advance(
@@ -268,21 +269,35 @@ def test_level_trigger_remains_available_after_guard_is_satisfied() -> None:
     assert execution.current_node_id == destination_node_id
 
 
-def test_node_without_outgoing_arcs_is_not_implicitly_terminal(
-    empty_context: LogicalContext[bool],
-) -> None:
+def test_level_trigger_requires_context_at_construction() -> None:
+    initial_id = PlanNodeID("foo")
+    second_id = PlanNodeID("bar")
+    advance_arc = PlanArc(initial_id, second_id, PlanAction("baz"))
+    trigger = PlanTrigger(ConstantProposition(True), TriggerMode.LEVEL)
+    triggered_arc = PlanArc(
+        second_id, initial_id, PlanAction("qux"), trigger=trigger
+    )
+    plan = Plan(
+        nodes=(PlanNode(initial_id), PlanNode(second_id)),
+        arcs=(advance_arc, triggered_arc),
+        initial=initial_id,
+    )
+
+    with pytest.raises(PlanLogicalContextMissingError):
+        PlanExecution(plan)
+
+
+def test_node_without_outgoing_arcs_is_not_implicitly_terminal() -> None:
     initial_node_id = PlanNodeID("foo")
     plan = Plan(
         nodes=(PlanNode(initial_node_id),), arcs=(), initial=initial_node_id
     )
-    execution = PlanExecution(plan, empty_context)
+    execution = PlanExecution(plan)
 
     assert execution.is_terminal() is False
 
 
-def test_plan_execution_presents_operation_to_effect_handler(
-    empty_context: LogicalContext[bool],
-) -> None:
+def test_plan_execution_presents_operation_to_effect_handler() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
     operation = OperateRealization(RealizationID("qux"), _StubAtom())
@@ -294,7 +309,7 @@ def test_plan_execution_presents_operation_to_effect_handler(
     )
     observed_effects: list[PlanEffect] = []
     execution = PlanExecution(
-        _two_node_plan(arc), empty_context, observed_effects.append
+        _two_node_plan(arc), apply_effect=observed_effects.append
     )
 
     assert execution.apply_action(arc.action) == arc
@@ -395,6 +410,17 @@ def test_polled_edge_is_consumed_while_guard_is_unsatisfied() -> None:
     assert execution.current_node_id == initial_node_id
 
 
+def test_polled_edge_requires_context_at_construction() -> None:
+    initial_id = PlanNodeID("foo")
+    final_id = PlanNodeID("bar")
+    trigger = PlanTrigger(ConstantProposition(True), TriggerMode.POLLED_EDGE)
+    arc = PlanArc(initial_id, final_id, PlanAction("baz"), trigger=trigger)
+    plan = _two_node_plan(arc)
+
+    with pytest.raises(PlanLogicalContextMissingError):
+        PlanExecution(plan)
+
+
 def test_polled_edge_self_transition_reestablishes_baseline() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
@@ -424,9 +450,7 @@ def test_polled_edge_self_transition_reestablishes_baseline() -> None:
     assert execution.current_node_id == initial_node_id
 
 
-def test_realization_acquired_before_transition_commits(
-    empty_context: LogicalContext[bool],
-) -> None:
+def test_realization_acquired_before_transition_commits() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
     request = AcquireRealization(RealizationID("qux"), _StubAtom())
@@ -441,17 +465,14 @@ def test_realization_acquired_before_transition_commits(
 
     acquirer = _RegistryAcquirer(registry, realized_execution)
     execution = PlanExecution(
-        _two_node_plan(arc), empty_context, acquirer.acquire
+        _two_node_plan(arc), apply_effect=acquirer.acquire
     )
-
     assert execution.apply_action(arc.action) == arc
     assert execution.current_node_id == destination_node_id
     assert registry.lookup(request.id) is realized_execution
 
 
-def test_realization_requires_acquisition_mechanism(
-    empty_context: LogicalContext[bool],
-) -> None:
+def test_realization_requires_acquisition_mechanism() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
     action = PlanAction("baz")
@@ -462,7 +483,7 @@ def test_realization_requires_acquisition_mechanism(
         action,
         effect=request,
     )
-    execution = PlanExecution(_two_node_plan(arc), empty_context)
+    execution = PlanExecution(_two_node_plan(arc))
 
     with pytest.raises(PlanEffectMechanismMissingError):
         execution.apply_action(action)
@@ -506,9 +527,7 @@ def test_satisfied_level_trigger_advances(
     assert execution.current_node_id == destination_node_id
 
 
-def test_select_arc_prefers_first_applicable_in_declaration_order(
-    empty_context: LogicalContext[bool],
-) -> None:
+def test_select_arc_prefers_first_applicable_in_declaration_order() -> None:
     initial_node_id = PlanNodeID("foo")
     first_destination_id = PlanNodeID("bar")
     second_destination_id = PlanNodeID("baz")
@@ -524,7 +543,7 @@ def test_select_arc_prefers_first_applicable_in_declaration_order(
         arcs=(first_arc, second_arc),
         initial=initial_node_id,
     )
-    execution = PlanExecution(plan, empty_context)
+    execution = PlanExecution(plan)
 
     assert execution.select_arc(action) == first_arc
 

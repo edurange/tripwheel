@@ -11,6 +11,7 @@ from tripwheel.effect import (
     PlanEffectCommitError,
     PlanEffectMechanismMissingError,
 )
+from tripwheel.exceptions import TripwheelBaseException
 from tripwheel.plan import (
     Plan,
     PlanAction,
@@ -18,21 +19,25 @@ from tripwheel.plan import (
     PlanNodeID,
     TriggerMode,
 )
-from tripwheel.util.proposition import LogicalContext
+from tripwheel.util.proposition import LogicalContext, Proposition
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-15T21:58:08+00:00"
+__date__ = "2026-10-18T19:13:10+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
+
+
+class PlanLogicalContextMissingError(TripwheelBaseException):
+    """A plan condition requires a logical context that was not supplied."""
 
 
 class PlanExecution[TVAL]:
     """Runtime state for one execution of a plan."""
 
     _plan: Plan
-    _logic: LogicalContext[TVAL]
+    _logic: LogicalContext[TVAL] | None
     _current_node_id: PlanNodeID
     _apply_effect: typing.Callable[[PlanEffect], None] | None
     _edge_trigger_satisfaction: list[bool | None]
@@ -40,9 +45,16 @@ class PlanExecution[TVAL]:
     def __init__(
         self,
         plan: Plan,
-        logic: LogicalContext[TVAL],
+        logic: LogicalContext[TVAL] | None = None,
         apply_effect: typing.Callable[[PlanEffect], None] | None = None,
     ) -> None:
+        if logic is None:
+            for arc in plan.arcs:
+                if arc.guard is not None:
+                    raise PlanLogicalContextMissingError(arc.guard)
+                if arc.trigger is not None:
+                    raise PlanLogicalContextMissingError(arc.trigger.condition)
+
         self._plan = plan
         self._logic = logic
         self._apply_effect = apply_effect
@@ -57,7 +69,7 @@ class PlanExecution[TVAL]:
         for arc in self._plan.arcs:
             if arc.source != self._current_node_id or arc.action != action:
                 continue
-            if arc.guard is not None and not self._logic(arc.guard):
+            if arc.guard is not None and not self._satisfied(arc.guard):
                 continue
             applicable_arcs.append(arc)
 
@@ -99,13 +111,18 @@ class PlanExecution[TVAL]:
             raise
         return arc
 
+    def _satisfied(self, proposition: Proposition) -> bool:
+        if self._logic is None:
+            raise PlanLogicalContextMissingError(proposition)
+        return self._logic(proposition)
+
     def _enter_node(self, node_id: PlanNodeID) -> None:
         edge_trigger_satisfaction = [None] * len(self._plan.arcs)
         for index, arc in enumerate(self._plan.arcs):
             if arc.source != node_id or arc.trigger is None:
                 continue
             if arc.trigger.mode is TriggerMode.POLLED_EDGE:
-                edge_trigger_satisfaction[index] = self._logic(
+                edge_trigger_satisfaction[index] = self._satisfied(
                     arc.trigger.condition
                 )
 
@@ -118,7 +135,7 @@ class PlanExecution[TVAL]:
             if arc.source != self._current_node_id or arc.trigger is None:
                 continue
 
-            satisfied = self._logic(arc.trigger.condition)
+            satisfied = self._satisfied(arc.trigger.condition)
             if arc.trigger.mode is TriggerMode.POLLED_EDGE:
                 previous_satisfaction = self._edge_trigger_satisfaction[index]
                 self._edge_trigger_satisfaction[index] = satisfied
@@ -131,7 +148,7 @@ class PlanExecution[TVAL]:
             elif not satisfied:
                 continue
 
-            if arc.guard is not None and not self._logic(arc.guard):
+            if arc.guard is not None and not self._satisfied(arc.guard):
                 continue
 
             triggered_arcs.append(arc)

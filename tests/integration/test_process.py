@@ -44,7 +44,6 @@ from tripwheel.realization import (
 from tripwheel.runtime import PlanExecution
 from tripwheel.util.logic import BOOLEAN_LOGIC
 from tripwheel.util.proposition import (
-    EMPTY_VALUATION,
     FluentInterpretation,
     LogicalContext,
     Predicate,
@@ -52,7 +51,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-17T17:54:14+00:00"
+__date__ = "2026-10-18T19:30:59+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -174,8 +173,7 @@ def test_driver_can_continue_after_requesting_process_termination() -> None:
     driver.create_execution(
         manager_id,
         manager_plan,
-        LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION),
-        handler.apply,
+        apply_effect=handler.apply,
     )
     driver.create_execution(
         observer_id,
@@ -260,10 +258,7 @@ def test_independent_plans_observe_registered_process_outcome() -> None:
     manager_id = PlanExecutionID("manager")
     observer_id = PlanExecutionID("observer")
     driver.create_execution(
-        manager_id,
-        manager_plan,
-        LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION),
-        handler.apply,
+        manager_id, manager_plan, apply_effect=handler.apply
     )
     return_code_source = ProcessReturnCodeSource(registry, realization_id)
     source = _NonzeroProcessExitSource(return_code_source)
@@ -432,9 +427,7 @@ def test_process_acquirer_retains_process_across_plan_transition() -> None:
     )
     registry = RealizationRegistry()
     acquirer = ProcessAcquirer(registry)
-    execution = PlanExecution(
-        plan, LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION), acquirer.acquire
-    )
+    execution = PlanExecution(plan, apply_effect=acquirer.acquire)
 
     try:
         assert execution.apply_action(arc.action) == arc
@@ -566,9 +559,7 @@ def test_process_effect_handler_stops_process_on_later_transition() -> None:
     )
     registry = RealizationRegistry()
     handler = ProcessEffectHandler(registry)
-    execution = PlanExecution(
-        plan, LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION), handler.apply
-    )
+    execution = PlanExecution(plan, apply_effect=handler.apply)
 
     try:
         assert execution.apply_action(acquisition_action) == acquire_arc
@@ -759,9 +750,7 @@ def test_release_realization_effect_advances_plan() -> None:
     registry = RealizationRegistry()
     registry.bind(realization_id, _NonProcessExecution())
     handler = ProcessEffectHandler(registry)
-    execution = PlanExecution(
-        plan, LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION), handler.apply
-    )
+    execution = PlanExecution(plan, apply_effect=handler.apply)
 
     assert execution.apply_action(arc.action) == arc
     assert execution.current_node_id == destination_node_id
@@ -784,9 +773,7 @@ def test_unbound_process_operation_preserves_plan_state() -> None:
     )
     registry = RealizationRegistry()
     handler = ProcessEffectHandler(registry)
-    execution = PlanExecution(
-        plan, LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION), handler.apply
-    )
+    execution = PlanExecution(plan, apply_effect=handler.apply)
 
     with pytest.raises(PlanEffectApplicationError) as caught:
         execution.apply_action(arc.action)

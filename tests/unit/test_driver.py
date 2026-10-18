@@ -35,7 +35,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-17T17:58:37+00:00"
+__date__ = "2026-10-18T18:01:48+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -66,11 +66,6 @@ def _context_from_fact(
 ) -> LogicalContext[bool]:
     interpretation = FluentInterpretation({proposition: fact.read})
     return LogicalContext(BOOLEAN_LOGIC, interpretation)
-
-
-@pytest.fixture
-def empty_context() -> LogicalContext[bool]:
-    return LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
 
 
 def _fail_effect(_effect: PlanEffect) -> None:
@@ -123,9 +118,7 @@ def test_compound_trigger_responds_to_independent_notifications() -> None:
     assert driver.current_node_id(execution_id) == final_id
 
 
-def test_driver_creates_and_addresses_independent_executions(
-    empty_context: LogicalContext[bool],
-) -> None:
+def test_driver_creates_and_addresses_independent_executions() -> None:
     initial_id = PlanNodeID("foo")
     final_id = PlanNodeID("bar")
     action = PlanAction("baz")
@@ -134,8 +127,8 @@ def test_driver_creates_and_addresses_independent_executions(
     first_id = PlanExecutionID("qux")
     second_id = PlanExecutionID("quux")
     driver = SerialDriver()
-    driver.create_execution(first_id, plan, empty_context)
-    driver.create_execution(second_id, plan, empty_context)
+    driver.create_execution(first_id, plan)
+    driver.create_execution(second_id, plan)
 
     assert driver.request_action(first_id, action) == arc
     assert driver.current_node_id(first_id) == final_id
@@ -144,9 +137,7 @@ def test_driver_creates_and_addresses_independent_executions(
     assert not driver.is_terminal(second_id)
 
 
-def test_driver_recovers_after_failed_effect(
-    empty_context: LogicalContext[bool],
-) -> None:
+def test_driver_recovers_after_failed_effect() -> None:
     initial_id = PlanNodeID("foo")
     final_id = PlanNodeID("bar")
     action = PlanAction("baz")
@@ -157,25 +148,23 @@ def test_driver_recovers_after_failed_effect(
     execution_id = PlanExecutionID("qux")
     driver = SerialDriver()
 
-    driver.create_execution(execution_id, plan, empty_context, _fail_effect)
+    driver.create_execution(execution_id, plan, apply_effect=_fail_effect)
     with pytest.raises(PlanEffectApplicationError):
         driver.request_action(execution_id, action)
     assert driver.current_node_id(execution_id) == initial_id
     assert driver.notify_change() == ()
 
 
-def test_driver_rejects_duplicate_and_unknown_execution_ids(
-    empty_context: LogicalContext[bool],
-) -> None:
+def test_driver_rejects_duplicate_and_unknown_execution_ids() -> None:
     arc = PlanArc(PlanNodeID("foo"), PlanNodeID("bar"), PlanAction("baz"))
     plan = _two_node_plan(arc)
     execution_id = PlanExecutionID("qux")
     missing_id = PlanExecutionID("quux")
     driver = SerialDriver()
-    driver.create_execution(execution_id, plan, empty_context)
+    driver.create_execution(execution_id, plan)
 
     with pytest.raises(PlanExecutionAlreadyExistsError):
-        driver.create_execution(execution_id, plan, empty_context)
+        driver.create_execution(execution_id, plan)
     with pytest.raises(PlanExecutionNotFoundError):
         driver.current_node_id(missing_id)
     with pytest.raises(PlanExecutionNotFoundError):
@@ -183,9 +172,7 @@ def test_driver_rejects_duplicate_and_unknown_execution_ids(
     assert driver.current_node_id(execution_id) == arc.source
 
 
-def test_driver_rejects_reentrant_progression(
-    empty_context: LogicalContext[bool],
-) -> None:
+def test_driver_rejects_reentrant_progression() -> None:
     initial_id = PlanNodeID("foo")
     final_id = PlanNodeID("bar")
     action = PlanAction("baz")
@@ -197,7 +184,7 @@ def test_driver_rejects_reentrant_progression(
     driver = SerialDriver()
     reentrant_effect = _ReentrantEffect(driver)
     driver.create_execution(
-        execution_id, plan, empty_context, reentrant_effect.apply
+        execution_id, plan, apply_effect=reentrant_effect.apply
     )
 
     with pytest.raises(PlanEffectApplicationError) as error:
@@ -219,12 +206,12 @@ def test_failed_construction_does_not_reserve_execution_id() -> None:
     plan = _two_node_plan(arc)
     execution_id = PlanExecutionID("corge")
     driver = SerialDriver()
-    missing_context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+    unassigned_context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
     fact = _MutableValue(False)
     valid_context = _context_from_fact(proposition, fact)
 
     with pytest.raises(UnknownAtomicPropositionError):
-        driver.create_execution(execution_id, plan, missing_context)
+        driver.create_execution(execution_id, plan, unassigned_context)
     driver.create_execution(execution_id, plan, valid_context)
     assert driver.current_node_id(execution_id) == arc.source
 

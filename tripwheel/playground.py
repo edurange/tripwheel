@@ -54,7 +54,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-17T19:16:18+00:00"
+__date__ = "2026-10-18T18:52:47+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -268,9 +268,7 @@ def demo_plan_execution_advances_to_action_destination_node() -> None:
         arcs=(PlanArc(initial_node_id, destination_node_id, action),),
         initial=initial_node_id,
     )
-    execution = PlanExecution(
-        plan, LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
-    )
+    execution = PlanExecution(plan)
 
     execution.apply_action(action)
     observed_node_id = execution.current_node_id
@@ -384,9 +382,7 @@ def demo_plan_execution_retains_process_realization() -> None:
     )
     registry = RealizationRegistry()
     acquirer = ProcessAcquirer(registry)
-    execution = PlanExecution(
-        plan, LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION), acquirer.acquire
-    )
+    execution = PlanExecution(plan, apply_effect=acquirer.acquire)
 
     try:
         execution.apply_action(arc.action)
@@ -818,9 +814,8 @@ def demo_service_advances_on_exposed_control() -> None:
     service_id = ServiceID("worker")
     execution_id = PlanExecutionID("worker-execution")
     definition = ServiceDefinition(service_id, plan, controls=(start_action,))
-    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
     driver = SerialDriver()
-    service = Service(definition, driver, execution_id, context)
+    service = Service(definition, driver, execution_id)
 
     service.request_control(start_action)
     observed_node_id = service.current_node_id()
@@ -871,9 +866,8 @@ def demo_service_reports_overlapping_state_labels() -> None:
         controls=(action,),
         group_state_labels=group_state_labels,
     )
-    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
     driver = SerialDriver()
-    service = Service(definition, driver, execution_id, context)
+    service = Service(definition, driver, execution_id)
     expected_labels = (available_label, degraded_label)
 
     service.request_control(action)
