@@ -75,23 +75,33 @@ def demo_fluent_interpretation_reflects_changed_source_value() -> None:
     print("Demo: FluentInterpretation reflects a changed source value")
     predicate = Predicate("Foo")
     proposition = predicate("bar")
-    mutable_value = _MutableValue(False)
+    canonical_initial_value = False
+    mutable_value = _MutableValue(canonical_initial_value)
     interpretation = FluentInterpretation({proposition: mutable_value.read})
     context = LogicalContext(BOOLEAN_LOGIC, interpretation)
 
-    context.evaluate(proposition)
+    observed_initial_value = context.evaluate(proposition)
     canonical_value = True
     mutable_value.value = canonical_value
     observed_value = context.evaluate(proposition)
 
+    print(f"{canonical_initial_value=}")
+    print(f"{observed_initial_value=}")
+    initial_success = observed_initial_value == canonical_initial_value
+    eq_string = "=="
+    if not initial_success:
+        eq_string = "!="
+    print("observed_initial_value " + eq_string + " canonical_initial_value")
+
     print(f"{canonical_value=}")
     print(f"{observed_value=}")
-    success = observed_value == canonical_value
+    changed_success = observed_value == canonical_value
     eq_string = "=="
-    if not success:
+    if not changed_success:
         eq_string = "!="
     print("observed_value " + eq_string + " canonical_value")
 
+    success = initial_success and changed_success
     print(f"({type(interpretation).__name__}): ", end="")
     if success:
         print("Re-evaluation reflects the changed source value")

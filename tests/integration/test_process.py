@@ -51,7 +51,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-18T20:06:44+00:00"
+__date__ = "2026-10-19T16:57:19+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -191,7 +191,9 @@ def test_driver_can_continue_after_requesting_process_termination() -> None:
         assert driver.current_node_id(manager_id) == manager_stopping_id
         assert registry.lookup(realization_id) is managed
         assert managed.wait(timeout=5) != 0
-        assert driver.notify_change() == ((observer_id, observation_arc),)
+        assert driver.notify_change().transitions == (
+            (observer_id, observation_arc),
+        )
         assert driver.current_node_id(manager_id) == manager_stopping_id
         assert driver.current_node_id(observer_id) == observer_final_id
     finally:
@@ -280,7 +282,7 @@ def test_independent_plans_observe_registered_process_outcome() -> None:
         managed = registry.lookup(realization_id)
         assert isinstance(managed, ProcessExecution)
         assert managed.wait(timeout=5) == 7
-        observed_transitions = driver.notify_change()
+        observed_transitions = driver.notify_change().transitions
         assert observed_transitions == ((observer_id, observation_arc),)
         assert driver.current_node_id(observer_id) == observer_observed_id
         assert driver.current_node_id(manager_id) == manager_active_id

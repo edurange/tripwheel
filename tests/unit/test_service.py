@@ -29,13 +29,13 @@ from tripwheel.util.proposition import LogicalContext, Predicate, Valuation
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-18T18:03:52+00:00"
+__date__ = "2026-10-19T16:54:33+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
 
 
-def test_service_controls_expose_only_selected_plan_actions() -> None:
+def test_service_control_exposes_only_selected_plan_actions() -> None:
     stopped_id = PlanNodeID("stopped")
     running_id = PlanNodeID("running")
     stopping_id = PlanNodeID("stopping")
@@ -70,6 +70,28 @@ def test_service_controls_expose_only_selected_plan_actions() -> None:
     assert driver.current_node_id(execution_id) == stopping_id
     assert driver.request_action(execution_id, complete_action) == complete_arc
     assert service.current_node_id() == stopped_id
+
+
+def test_service_control_produces_driver_transition_observation() -> None:
+    stopped_id = PlanNodeID("stopped")
+    running_id = PlanNodeID("running")
+    start_action = PlanAction("start")
+    arc = PlanArc(stopped_id, running_id, start_action)
+    plan = Plan(
+        nodes=(PlanNode(stopped_id), PlanNode(running_id)),
+        arcs=(arc,),
+        initial=stopped_id,
+    )
+    definition = ServiceDefinition(
+        ServiceID("worker"), plan, controls=(start_action,)
+    )
+    execution_id = PlanExecutionID("worker-execution")
+    driver = SerialDriver()
+    service = Service(definition, driver, execution_id)
+    subscription = driver.subscribe_transitions()
+
+    assert service.request_control(start_action) == arc
+    assert subscription.drain() == ((execution_id, arc),)
 
 
 def test_service_definition_snapshots_state_label_mappings() -> None:
@@ -129,9 +151,11 @@ def test_service_forwards_change_keys_to_driver() -> None:
         change_keys=(proposition,),
     )
 
-    assert driver.notify_change(("unrelated",)) == ()
+    assert driver.notify_change(("unrelated",)).transitions == ()
     assert service.current_node_id() == initial_id
-    assert driver.notify_change((proposition,)) == ((execution_id, arc),)
+    assert driver.notify_change((proposition,)).transitions == (
+        (execution_id, arc),
+    )
     assert service.current_node_id() == final_id
 
 

@@ -26,7 +26,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-17T18:00:56+00:00"
+__date__ = "2026-10-19T04:21:47+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -241,10 +241,9 @@ def test_valuation_distinguishes_assigned_propositions() -> None:
     first_proposition = predicate("bar")
     second_proposition = predicate("baz")
     valuation = Valuation({first_proposition: True, second_proposition: False})
-    context = LogicalContext(BOOLEAN_LOGIC, valuation)
 
-    assert context.evaluate(first_proposition) is True
-    assert context.evaluate(second_proposition) is False
+    assert valuation.atomic_value(first_proposition) is True
+    assert valuation.atomic_value(second_proposition) is False
 
 
 def test_valuation_raises_for_unassigned_proposition() -> None:

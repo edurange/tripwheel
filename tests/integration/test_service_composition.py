@@ -17,11 +17,11 @@ from tripwheel.realization import (
     RealizationID,
     RealizationRegistry,
 )
-from tripwheel.service import ServiceDefinition, ServiceID, ServiceStateLabel
+from tripwheel.service import ServiceDefinition, ServiceID
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-18T19:55:24+00:00"
+__date__ = "2026-10-19T04:26:46+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -37,13 +37,7 @@ def _infrastructure_definition(service_id: ServiceID) -> ServiceDefinition:
         arcs=(start_arc,),
         initial=stopped_id,
     )
-    definition = ServiceDefinition(
-        service_id,
-        plan,
-        controls=(start_action,),
-        state_labels={available_id: ServiceStateLabel("available")},
-    )
-    return definition
+    return ServiceDefinition(service_id, plan, controls=(start_action,))
 
 
 def _worker_definition(
@@ -102,9 +96,6 @@ def test_application_composes_required_and_selected_services() -> None:
 
     try:
         assert infrastructure.request_control(PlanAction("start")) is not None
-        assert infrastructure.state_labels() == (
-            ServiceStateLabel("available"),
-        )
         assert worker.request_control(PlanAction("start")) is not None
         assert isinstance(
             registry.lookup(worker_realization_id), ProcessExecution

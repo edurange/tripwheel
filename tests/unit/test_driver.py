@@ -7,6 +7,8 @@ import pytest
 
 from tripwheel.driver import (
     DriverOperationInProgressError,
+    ExecutionNotificationError,
+    NotificationFailuresError,
     PlanExecutionAlreadyExistsError,
     PlanExecutionID,
     PlanExecutionNotFoundError,
@@ -31,11 +33,12 @@ from tripwheel.util.proposition import (
     LogicalContext,
     Predicate,
     UnknownAtomicPropositionError,
+    Valuation,
 )
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-18T18:01:48+00:00"
+__date__ = "2026-10-19T17:25:09+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -82,6 +85,23 @@ def _two_node_plan(arc: PlanArc) -> Plan:
     return plan
 
 
+def test_closed_transition_subscription_retains_pending_observations() -> None:
+    arc = PlanArc(PlanNodeID("start"), PlanNodeID("finish"), PlanAction("go"))
+    plan = _two_node_plan(arc)
+    first_id = PlanExecutionID("first")
+    second_id = PlanExecutionID("second")
+    driver = SerialDriver()
+    driver.create_execution(first_id, plan)
+    driver.create_execution(second_id, plan)
+    subscription = driver.subscribe_transitions()
+
+    assert driver.request_action(first_id, arc.action) == arc
+    subscription.close()
+    assert subscription.drain() == ((first_id, arc),)
+    assert driver.request_action(second_id, arc.action) == arc
+    assert subscription.drain() == ()
+
+
 def test_compound_trigger_responds_to_independent_notifications() -> None:
     foo_predicate = Predicate("Foo")
     foo_proposition = foo_predicate("bar")
@@ -111,10 +131,12 @@ def test_compound_trigger_responds_to_independent_notifications() -> None:
     )
 
     foo_fact.value = True
-    assert driver.notify_change((foo_proposition,)) == ()
+    assert driver.notify_change((foo_proposition,)).transitions == ()
     assert driver.current_node_id(execution_id) == initial_id
     baz_fact.value = True
-    assert driver.notify_change((baz_proposition,)) == ((execution_id, arc),)
+    assert driver.notify_change((baz_proposition,)).transitions == (
+        (execution_id, arc),
+    )
     assert driver.current_node_id(execution_id) == final_id
 
 
@@ -152,7 +174,7 @@ def test_driver_recovers_after_failed_effect() -> None:
     with pytest.raises(PlanEffectApplicationError):
         driver.request_action(execution_id, action)
     assert driver.current_node_id(execution_id) == initial_id
-    assert driver.notify_change() == ()
+    assert driver.notify_change().transitions == ()
 
 
 def test_driver_rejects_duplicate_and_unknown_execution_ids() -> None:
@@ -191,7 +213,7 @@ def test_driver_rejects_reentrant_progression() -> None:
         driver.request_action(execution_id, action)
     assert isinstance(error.value.__cause__, DriverOperationInProgressError)
     assert driver.current_node_id(execution_id) == initial_id
-    assert driver.notify_change() == ()
+    assert driver.notify_change().transitions == ()
 
 
 def test_failed_construction_does_not_reserve_execution_id() -> None:
@@ -207,8 +229,9 @@ def test_failed_construction_does_not_reserve_execution_id() -> None:
     execution_id = PlanExecutionID("corge")
     driver = SerialDriver()
     unassigned_context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
-    fact = _MutableValue(False)
-    valid_context = _context_from_fact(proposition, fact)
+    valid_context = LogicalContext(
+        BOOLEAN_LOGIC, Valuation({proposition: False})
+    )
 
     with pytest.raises(UnknownAtomicPropositionError):
         driver.create_execution(execution_id, plan, unassigned_context)
@@ -261,11 +284,11 @@ def test_fixed_subscriptions_cover_subsequent_plan_states() -> None:
     )
 
     baz_fact.value = True
-    assert driver.notify_change((baz_proposition,)) == ()
+    assert driver.notify_change((baz_proposition,)).transitions == ()
     foo_fact.value = True
-    first_transitions = driver.notify_change((foo_proposition,))
+    first_transitions = driver.notify_change((foo_proposition,)).transitions
     assert first_transitions == ((execution_id, first_arc),)
-    second_transitions = driver.notify_change((baz_proposition,))
+    second_transitions = driver.notify_change((baz_proposition,)).transitions
     assert second_transitions == ((execution_id, second_arc),)
     assert driver.current_node_id(execution_id) == final_id
 
@@ -287,31 +310,90 @@ def test_notify_change_advances_only_subscribed_executions() -> None:
         PlanAction("second-action"),
         trigger=PlanTrigger(baz_proposition),
     )
-    first_fact = _MutableValue(True)
-    second_fact = _MutableValue(True)
+    first_context = LogicalContext(
+        BOOLEAN_LOGIC, Valuation({foo_proposition: True})
+    )
+    second_context = LogicalContext(
+        BOOLEAN_LOGIC, Valuation({baz_proposition: True})
+    )
     first_id = PlanExecutionID("first")
     second_id = PlanExecutionID("second")
     driver = SerialDriver()
     driver.create_execution(
         first_id,
         _two_node_plan(first_arc),
-        _context_from_fact(foo_proposition, first_fact),
+        first_context,
         change_keys=(foo_proposition,),
     )
     driver.create_execution(
         second_id,
         _two_node_plan(second_arc),
-        _context_from_fact(baz_proposition, second_fact),
+        second_context,
         change_keys=(baz_proposition,),
     )
 
-    assert driver.notify_change(("unobserved",)) == ()
-    assert driver.notify_change(()) == ()
-    assert driver.notify_change((foo_proposition,)) == ((first_id, first_arc),)
+    assert driver.notify_change(("unobserved",)).transitions == ()
+    assert driver.notify_change(()).transitions == ()
+    assert driver.notify_change((foo_proposition,)).transitions == (
+        (first_id, first_arc),
+    )
     assert driver.current_node_id(second_id) == second_arc.source
-    assert driver.notify_change((baz_proposition,)) == (
+    assert driver.notify_change((baz_proposition,)).transitions == (
         (second_id, second_arc),
     )
+
+
+def test_notify_change_continues_after_execution_failures() -> None:
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    trigger = PlanTrigger(proposition)
+    context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
+    first_arc = PlanArc(
+        PlanNodeID("first-start"),
+        PlanNodeID("first-finish"),
+        PlanAction("advance"),
+        trigger=trigger,
+    )
+    failed_arc = PlanArc(
+        PlanNodeID("failed-start"),
+        PlanNodeID("failed-finish"),
+        PlanAction("advance"),
+        trigger=trigger,
+        effect=_StubEffect(),
+    )
+    last_arc = PlanArc(
+        PlanNodeID("last-start"),
+        PlanNodeID("last-finish"),
+        PlanAction("advance"),
+        trigger=trigger,
+    )
+    first_id = PlanExecutionID("first")
+    failed_id = PlanExecutionID("failed")
+    last_id = PlanExecutionID("last")
+    driver = SerialDriver()
+    driver.create_execution(first_id, _two_node_plan(first_arc), context)
+    driver.create_execution(
+        failed_id, _two_node_plan(failed_arc), context, _fail_effect
+    )
+    driver.create_execution(last_id, _two_node_plan(last_arc), context)
+    subscription = driver.subscribe_transitions()
+
+    with pytest.raises(NotificationFailuresError) as captured:
+        driver.notify_change()
+
+    result = captured.value.result
+    failures = result.failures
+    assert len(failures) == 1
+    failure = failures[0]
+    assert isinstance(failure, ExecutionNotificationError)
+    assert failure.driver is driver
+    assert failure.execution_id == failed_id
+    assert isinstance(failure.error, PlanEffectApplicationError)
+    assert driver.current_node_id(first_id) == first_arc.destination
+    assert driver.current_node_id(failed_id) == failed_arc.source
+    assert driver.current_node_id(last_id) == last_arc.destination
+    assert result.transitions == ((first_id, first_arc), (last_id, last_arc))
+    assert subscription.drain() == result.transitions
 
 
 def test_notify_change_does_not_chase_newly_enabled_transitions() -> None:
@@ -337,15 +419,14 @@ def test_notify_change_does_not_chase_newly_enabled_transitions() -> None:
         arcs=(first_arc, second_arc),
         initial=initial_id,
     )
-    fact = _MutableValue(True)
-    context = _context_from_fact(proposition, fact)
+    context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
     execution_id = PlanExecutionID("garply")
     driver = SerialDriver()
     driver.create_execution(execution_id, plan, context)
 
-    assert driver.notify_change() == ((execution_id, first_arc),)
+    assert driver.notify_change().transitions == ((execution_id, first_arc),)
     assert driver.current_node_id(execution_id) == middle_id
-    assert driver.notify_change() == ((execution_id, second_arc),)
+    assert driver.notify_change().transitions == ((execution_id, second_arc),)
 
 
 def test_notify_change_observes_creation_order() -> None:
@@ -358,17 +439,92 @@ def test_notify_change_observes_creation_order() -> None:
         trigger=PlanTrigger(proposition),
     )
     plan = _two_node_plan(arc)
-    fact = _MutableValue(True)
-    context = LogicalContext(
-        BOOLEAN_LOGIC, FluentInterpretation({proposition: fact.read})
-    )
+    context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
     first_id = PlanExecutionID("corge")
     second_id = PlanExecutionID("grault")
     driver = SerialDriver()
     driver.create_execution(first_id, plan, context)
     driver.create_execution(second_id, plan, context)
 
-    assert driver.notify_change() == ((first_id, arc), (second_id, arc))
+    assert driver.notify_change().transitions == (
+        (first_id, arc),
+        (second_id, arc),
+    )
+
+
+def test_notify_change_reports_multiple_execution_failures() -> None:
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
+    arc = PlanArc(
+        PlanNodeID("start"),
+        PlanNodeID("finish"),
+        PlanAction("advance"),
+        trigger=PlanTrigger(proposition),
+        effect=_StubEffect(),
+    )
+    first_id = PlanExecutionID("first")
+    second_id = PlanExecutionID("second")
+    driver = SerialDriver()
+    driver.create_execution(
+        first_id, _two_node_plan(arc), context, _fail_effect
+    )
+    driver.create_execution(
+        second_id, _two_node_plan(arc), context, _fail_effect
+    )
+
+    result = driver.notify_change(raise_on_failure=False)
+    failures = result.failures
+    assert len(failures) == 2
+    first_failure, second_failure = failures
+    assert isinstance(first_failure, ExecutionNotificationError)
+    assert isinstance(second_failure, ExecutionNotificationError)
+    assert first_failure.execution_id == first_id
+    assert second_failure.execution_id == second_id
+    assert isinstance(first_failure.error, PlanEffectApplicationError)
+    assert isinstance(second_failure.error, PlanEffectApplicationError)
+    assert result.transitions == ()
+
+    with pytest.raises(NotificationFailuresError) as captured:
+        result.raise_for_failures()
+    assert captured.value.result is result
+
+
+def test_notify_change_returns_partial_success_without_subscription() -> None:
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
+    trigger = PlanTrigger(proposition)
+    failed_arc = PlanArc(
+        PlanNodeID("failed-start"),
+        PlanNodeID("failed-end"),
+        PlanAction("advance"),
+        trigger=trigger,
+        effect=_StubEffect(),
+    )
+    completed_arc = PlanArc(
+        PlanNodeID("completed-start"),
+        PlanNodeID("completed-end"),
+        PlanAction("advance"),
+        trigger=trigger,
+    )
+    failed_id = PlanExecutionID("failed")
+    completed_id = PlanExecutionID("completed")
+    driver = SerialDriver()
+    driver.create_execution(
+        failed_id, _two_node_plan(failed_arc), context, _fail_effect
+    )
+    driver.create_execution(
+        completed_id, _two_node_plan(completed_arc), context
+    )
+
+    result = driver.notify_change(raise_on_failure=False)
+
+    assert result.transitions == ((completed_id, completed_arc),)
+    assert len(result.failures) == 1
+    assert result.failures[0].driver is driver
+    assert result.failures[0].execution_id == failed_id
+    assert isinstance(result.failures[0].error, PlanEffectApplicationError)
 
 
 def test_notify_change_samples_each_plan_once() -> None:
@@ -390,8 +546,56 @@ def test_notify_change_samples_each_plan_once() -> None:
     driver = SerialDriver()
     driver.create_execution(execution_id, plan, context)
 
-    assert driver.notify_change() == ()
+    assert driver.notify_change().transitions == ()
     fact.value = True
-    assert driver.notify_change() == ((execution_id, arc),)
-    assert driver.notify_change() == ()
+    assert driver.notify_change().transitions == ((execution_id, arc),)
+    assert driver.notify_change().transitions == ()
     assert driver.current_node_id(execution_id) == final_id
+
+
+def test_transition_subscribers_observe_direct_actions_independently() -> None:
+    arc = PlanArc(PlanNodeID("start"), PlanNodeID("finish"), PlanAction("go"))
+    plan = _two_node_plan(arc)
+    first_id = PlanExecutionID("first")
+    second_id = PlanExecutionID("second")
+    driver = SerialDriver()
+    driver.create_execution(first_id, plan)
+    driver.create_execution(second_id, plan)
+    first_subscription = driver.subscribe_transitions()
+    second_subscription = driver.subscribe_transitions()
+
+    assert driver.request_action(first_id, PlanAction("unknown")) is None
+    assert first_subscription.drain() == ()
+    assert second_subscription.drain() == ()
+    assert driver.request_action(first_id, arc.action) == arc
+    assert first_subscription.drain() == ((first_id, arc),)
+    assert second_subscription.drain() == ((first_id, arc),)
+    assert driver.request_action(second_id, arc.action) == arc
+    assert first_subscription.drain() == ((second_id, arc),)
+    assert second_subscription.drain() == ((second_id, arc),)
+
+
+def test_transition_subscription_ignores_unsatisfied_trigger() -> None:
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    arc = PlanArc(
+        PlanNodeID("start"),
+        PlanNodeID("finish"),
+        PlanAction("advance"),
+        trigger=PlanTrigger(proposition),
+    )
+    fact = _MutableValue(False)
+    execution_id = PlanExecutionID("worker")
+    driver = SerialDriver()
+    driver.create_execution(
+        execution_id,
+        _two_node_plan(arc),
+        _context_from_fact(proposition, fact),
+    )
+    subscription = driver.subscribe_transitions()
+
+    assert driver.notify_change().transitions == ()
+    assert subscription.drain() == ()
+    fact.value = True
+    assert driver.notify_change().transitions == ((execution_id, arc),)
+    assert subscription.drain() == ((execution_id, arc),)
