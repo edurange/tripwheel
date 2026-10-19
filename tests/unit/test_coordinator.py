@@ -25,7 +25,7 @@ from tripwheel.util.proposition import LogicalContext, Predicate, Valuation
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-18T19:33:53+00:00"
+__date__ = "2026-10-19T00:27:29+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -110,6 +110,98 @@ def test_coordinator_leaves_duplicate_rejection_to_driver() -> None:
     assert coordinator.services() == (service,)
     assert coordinator.references() == ((default_driver, execution_id),)
     assert default_driver.current_node_id(execution_id) == start_arc.source
+
+
+def test_coordinator_notifies_each_shared_driver_once() -> None:
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    trigger = PlanTrigger(proposition)
+    initial_id = PlanNodeID("baz")
+    intermediate_id = PlanNodeID("qux")
+    final_id = PlanNodeID("quux")
+    first_arc = PlanArc(
+        initial_id, intermediate_id, PlanAction("corge"), trigger=trigger
+    )
+    second_arc = PlanArc(
+        intermediate_id, final_id, PlanAction("grault"), trigger=trigger
+    )
+    plan = Plan(
+        nodes=(
+            PlanNode(initial_id),
+            PlanNode(intermediate_id),
+            PlanNode(final_id),
+        ),
+        arcs=(first_arc, second_arc),
+        initial=initial_id,
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
+    execution_id = PlanExecutionID("garply")
+    coordinator = Coordinator()
+    reference = coordinator.add_plan(
+        plan, context, execution_id=execution_id, change_keys=(proposition,)
+    )
+    other_execution_id = PlanExecutionID("waldo")
+    other_reference = coordinator.add_plan(
+        plan,
+        context,
+        execution_id=other_execution_id,
+        change_keys=(proposition,),
+    )
+
+    observed_transitions = coordinator.notify_change((proposition,))
+
+    assert observed_transitions == (
+        (reference, first_arc),
+        (other_reference, first_arc),
+    )
+    assert (
+        coordinator.default_driver.current_node_id(execution_id)
+        == intermediate_id
+    )
+    assert (
+        coordinator.default_driver.current_node_id(other_execution_id)
+        == intermediate_id
+    )
+
+
+def test_coordinator_notifies_executions_on_distinct_drivers() -> None:
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    waiting_id = PlanNodeID("baz")
+    ready_id = PlanNodeID("qux")
+    advance_action = PlanAction("quux")
+    arc = PlanArc(
+        waiting_id, ready_id, advance_action, trigger=PlanTrigger(proposition)
+    )
+    plan = Plan(
+        nodes=(PlanNode(waiting_id), PlanNode(ready_id)),
+        arcs=(arc,),
+        initial=waiting_id,
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
+    first_driver = SerialDriver()
+    second_driver = SerialDriver()
+    execution_id = PlanExecutionID("corge")
+    coordinator = Coordinator(first_driver)
+    first_reference = coordinator.add_plan(
+        plan, context, execution_id=execution_id, change_keys=(proposition,)
+    )
+    second_reference = coordinator.add_plan(
+        plan,
+        context,
+        execution_id=execution_id,
+        driver=second_driver,
+        change_keys=(proposition,),
+    )
+
+    observed_transitions = coordinator.notify_change((proposition,))
+
+    assert observed_transitions == (
+        (first_reference, arc),
+        (second_reference, arc),
+    )
+    assert first_driver.current_node_id(execution_id) == ready_id
+    assert second_driver.current_node_id(execution_id) == ready_id
 
 
 def test_coordinator_registers_plan_and_returns_service_directly() -> None:

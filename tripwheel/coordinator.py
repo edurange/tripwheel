@@ -8,19 +8,20 @@ import typing
 
 from tripwheel.driver import PlanExecutionID, SerialDriver
 from tripwheel.effect import PlanEffect
-from tripwheel.plan import Plan
+from tripwheel.plan import Plan, PlanArc
 from tripwheel.service import Service, ServiceDefinition
 from tripwheel.util.proposition import LogicalContext
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-18T20:07:01+00:00"
+__date__ = "2026-10-18T21:35:15+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
 
 
 type CoordinatorKey = tuple[SerialDriver, PlanExecutionID]
+type CoordinatorTransition = tuple[CoordinatorKey, PlanArc]
 
 
 class Coordinator:
@@ -85,6 +86,26 @@ class Coordinator:
         )
         self._registrations[selected_driver, selected_id] = service
         return service
+
+    def notify_change(
+        self,
+        changes: (
+            collections.abc.Iterable[collections.abc.Hashable] | None
+        ) = None,
+    ) -> tuple[CoordinatorTransition, ...]:
+        """Notify each participating driver's full execution scope once."""
+        keys = None
+        if changes is not None:
+            keys = tuple(changes)
+        observed = []
+        notified_drivers = set()
+        for driver, _execution_id in self._registrations:
+            if driver in notified_drivers:
+                continue
+            notified_drivers.add(driver)
+            for progressed_id, arc in driver.notify_change(keys):
+                observed.append(((driver, progressed_id), arc))
+        return tuple(observed)
 
     def references(self) -> tuple[CoordinatorKey, ...]:
         return tuple(self._registrations)
