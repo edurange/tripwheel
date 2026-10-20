@@ -7,7 +7,7 @@ import collections.abc
 import dataclasses
 import typing
 
-from tripwheel.driver import PlanExecutionID, SerialDriver
+from tripwheel.driver import InputKey, PlanExecutionID, SerialDriver
 from tripwheel.effect import PlanEffect
 from tripwheel.exceptions import TripwheelBaseException
 from tripwheel.plan import Plan, PlanAction, PlanArc, PlanNodeID, PlanNodeLabel
@@ -17,7 +17,7 @@ from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-18T17:54:28+00:00"
+__date__ = "2026-10-19T23:42:47+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -72,14 +72,14 @@ class Service:
         execution_id: PlanExecutionID,
         context: LogicalContext[TVAL] | None = None,
         apply_effect: typing.Callable[[PlanEffect], None] | None = None,
-        change_keys: collections.abc.Iterable[collections.abc.Hashable] = (),
+        input_keys: collections.abc.Iterable[InputKey] = (),
     ) -> None:
         driver.create_execution(
             execution_id,
             definition.plan,
             context,
             apply_effect,
-            change_keys=change_keys,
+            input_keys=input_keys,
         )
         self._definition = definition
         self._driver = driver

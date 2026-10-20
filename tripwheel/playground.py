@@ -54,7 +54,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-18T18:52:47+00:00"
+__date__ = "2026-10-20T01:24:17+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -682,7 +682,7 @@ def demo_serial_driver_advances_two_plans_after_shared_fact_changes() -> None:
     driver.create_execution(second_execution_id, second_plan, context)
 
     fact.value = True
-    driver.notify_change()
+    driver.poll_triggers()
     observed_first_node_id = driver.current_node_id(first_execution_id)
     observed_second_node_id = driver.current_node_id(second_execution_id)
 
@@ -763,18 +763,18 @@ def demo_serial_driver_notifies_subscribed_execution() -> None:
         first_execution_id,
         first_plan,
         context,
-        change_keys=(foo_bar_proposition,),
+        input_keys=(foo_bar_proposition,),
     )
     driver.create_execution(
         second_execution_id,
         second_plan,
         context,
-        change_keys=(baz_qux_proposition,),
+        input_keys=(baz_qux_proposition,),
     )
 
     foo_bar_fact.value = True
     baz_qux_fact.value = True
-    driver.notify_change((foo_bar_proposition,))
+    driver.notify_inputs_changed((foo_bar_proposition,))
     observed_first_node_id = driver.current_node_id(first_execution_id)
     observed_second_node_id = driver.current_node_id(second_execution_id)
 

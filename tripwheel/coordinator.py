@@ -7,9 +7,12 @@ import collections.abc
 import typing
 
 from tripwheel.driver import (
-    NotificationResult,
+    CoordinationResult,
+    ExecutionOperationError,
+    InputKey,
     PlanExecutionID,
     SerialDriver,
+    TransitionCompleted,
 )
 from tripwheel.effect import PlanEffect
 from tripwheel.plan import Plan
@@ -18,7 +21,7 @@ from tripwheel.util.proposition import LogicalContext
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-19T17:21:35+00:00"
+__date__ = "2026-10-20T01:15:02+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -51,13 +54,13 @@ class Coordinator:
         execution_id: PlanExecutionID,
         driver: SerialDriver | None = None,
         apply_effect: typing.Callable[[PlanEffect], None] | None = None,
-        change_keys: collections.abc.Iterable[collections.abc.Hashable] = (),
+        input_keys: collections.abc.Iterable[InputKey] = (),
     ) -> CoordinatorKey:
         selected_driver = driver
         if selected_driver is None:
             selected_driver = self.default_driver
         selected_driver.create_execution(
-            execution_id, plan, context, apply_effect, change_keys
+            execution_id, plan, context, apply_effect, input_keys
         )
         reference = (selected_driver, execution_id)
         self._registrations[reference] = None
@@ -71,7 +74,7 @@ class Coordinator:
         execution_id: PlanExecutionID | None = None,
         driver: SerialDriver | None = None,
         apply_effect: typing.Callable[[PlanEffect], None] | None = None,
-        change_keys: collections.abc.Iterable[collections.abc.Hashable] = (),
+        input_keys: collections.abc.Iterable[InputKey] = (),
     ) -> Service:
         selected_driver = driver
         if selected_driver is None:
@@ -85,36 +88,65 @@ class Coordinator:
             selected_id,
             context,
             apply_effect,
-            change_keys,
+            input_keys,
         )
         self._registrations[selected_driver, selected_id] = service
         return service
 
-    def notify_change(
+    def poll_triggers(
+        self, *, raise_on_exception: bool = True
+    ) -> CoordinationResult[CoordinatorKey]:
+        return self._poll_drivers(None, raise_on_exception=raise_on_exception)
+
+    def notify_inputs_changed(
         self,
-        changes: (
-            collections.abc.Iterable[collections.abc.Hashable] | None
-        ) = None,
+        changed_inputs: collections.abc.Iterable[InputKey],
         *,
-        raise_on_failure: bool = True,
-    ) -> NotificationResult[CoordinatorKey]:
-        keys = None
-        if changes is not None:
-            keys = tuple(changes)
-        observed = []
-        failures = []
+        raise_on_exception: bool = True,
+    ) -> CoordinationResult[CoordinatorKey]:
+        keys = tuple(changed_inputs)
+        return self._poll_drivers(keys, raise_on_exception=raise_on_exception)
+
+    def _poll_drivers(
+        self,
+        keys: tuple[InputKey, ...] | None,
+        *,
+        raise_on_exception: bool,
+    ) -> CoordinationResult[CoordinatorKey]:
+        successes = []
+        exceptions = []
         notified_drivers = set()
         for driver, _execution_id in self._registrations:
             if driver in notified_drivers:
                 continue
             notified_drivers.add(driver)
-            driver_result = driver.notify_change(keys, raise_on_failure=False)
-            failures.extend(driver_result.failures)
-            for progressed_id, arc in driver_result.transitions:
-                observed.append(((driver, progressed_id), arc))
-        result = NotificationResult(tuple(observed), tuple(failures))
-        if raise_on_failure:
-            result.raise_for_failures()
+            if keys is None:
+                driver_result = driver.poll_triggers(raise_on_exception=False)
+            else:
+                driver_result = driver.notify_inputs_changed(
+                    keys, raise_on_exception=False
+                )
+            for exception in driver_result.exceptions:
+                exceptions.append(
+                    ExecutionOperationError(
+                        (driver, exception.execution_id),
+                        exception.error,
+                        exception.request_id,
+                    )
+                )
+            for success in driver_result.successes:
+                successes.append(
+                    TransitionCompleted(
+                        (driver, success.execution_id),
+                        success.arc,
+                        success.request_id,
+                    )
+                )
+        result = CoordinationResult(
+            successes=tuple(successes), exceptions=tuple(exceptions)
+        )
+        if raise_on_exception:
+            result.raise_for_exceptions()
         return result
 
     def references(self) -> tuple[CoordinatorKey, ...]:

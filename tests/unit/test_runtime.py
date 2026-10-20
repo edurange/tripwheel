@@ -27,7 +27,11 @@ from tripwheel.realization import (
     RealizationID,
     RealizationRegistry,
 )
-from tripwheel.runtime import PlanExecution, PlanLogicalContextMissingError
+from tripwheel.runtime import (
+    PlanActionNotDefinedError,
+    PlanExecution,
+    PlanLogicalContextMissingError,
+)
 from tripwheel.util.logic import BOOLEAN_LOGIC
 from tripwheel.util.proposition import (
     EMPTY_VALUATION,
@@ -39,7 +43,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-18T19:20:42+00:00"
+__date__ = "2026-10-19T23:55:28+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -94,14 +98,15 @@ def _two_node_plan(arc: PlanArc) -> Plan:
     return plan
 
 
-def test_apply_action_ignores_unavailable_action() -> None:
+def test_apply_action_ignores_undefined_action() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
     arc = PlanArc(initial_node_id, destination_node_id, PlanAction("baz"))
     plan = _two_node_plan(arc)
     execution = PlanExecution(plan)
 
-    assert execution.apply_action(PlanAction("qux")) is None
+    with pytest.raises(PlanActionNotDefinedError):
+        execution.apply_action(PlanAction("qux"))
     assert execution.current_node_id == initial_node_id
 
 

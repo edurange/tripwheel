@@ -23,7 +23,7 @@ from tripwheel.util.proposition import LogicalContext, Proposition
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-18T19:13:10+00:00"
+__date__ = "2026-10-19T23:34:17+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -31,6 +31,10 @@ __status__ = "Development"
 
 class PlanLogicalContextMissingError(TripwheelBaseException):
     """A plan condition requires a logical context that was not supplied."""
+
+
+class PlanActionNotDefinedError(ValueError, TripwheelBaseException):
+    """The requested action does not occur in the plan."""
 
 
 class PlanExecution[TVAL]:
@@ -79,6 +83,8 @@ class PlanExecution[TVAL]:
         return next(iter(self.applicable_arcs(action)), None)
 
     def apply_action(self, action: PlanAction) -> PlanArc | None:
+        if not any(arc.action == action for arc in self._plan.arcs):
+            raise PlanActionNotDefinedError(action)
         if (selected_arc := self.select_arc(action)) is None:
             return None
 

@@ -5,7 +5,13 @@
 
 import pytest
 
-from tripwheel.driver import PlanExecutionID, SerialDriver
+from tripwheel.driver import (
+    ActionRequestID,
+    ActionRequested,
+    PlanExecutionID,
+    SerialDriver,
+    TransitionCompleted,
+)
 from tripwheel.plan import (
     TERMINAL,
     Plan,
@@ -29,7 +35,7 @@ from tripwheel.util.proposition import LogicalContext, Predicate, Valuation
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-19T16:54:33+00:00"
+__date__ = "2026-10-20T00:54:29+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -88,10 +94,13 @@ def test_service_control_produces_driver_transition_observation() -> None:
     execution_id = PlanExecutionID("worker-execution")
     driver = SerialDriver()
     service = Service(definition, driver, execution_id)
-    subscription = driver.subscribe_transitions()
+    subscription = driver.subscribe_observations()
 
     assert service.request_control(start_action) == arc
-    assert subscription.drain() == ((execution_id, arc),)
+    assert subscription.drain() == (
+        ActionRequested(execution_id, arc.action, ActionRequestID(0)),
+        TransitionCompleted(execution_id, arc, ActionRequestID(0)),
+    )
 
 
 def test_service_definition_snapshots_state_label_mappings() -> None:
@@ -124,7 +133,7 @@ def test_service_definition_snapshots_state_label_mappings() -> None:
     assert definition.group_state_labels[group_label] == operational_label
 
 
-def test_service_forwards_change_keys_to_driver() -> None:
+def test_service_forwards_input_keys_to_driver() -> None:
     predicate = Predicate("Foo")
     proposition = predicate("bar")
     initial_id = PlanNodeID("initial")
@@ -148,13 +157,13 @@ def test_service_forwards_change_keys_to_driver() -> None:
         driver,
         execution_id,
         context,
-        change_keys=(proposition,),
+        input_keys=(proposition,),
     )
 
-    assert driver.notify_change(("unrelated",)).transitions == ()
+    assert driver.notify_inputs_changed(("unrelated",)).successes == ()
     assert service.current_node_id() == initial_id
-    assert driver.notify_change((proposition,)).transitions == (
-        (execution_id, arc),
+    assert driver.notify_inputs_changed((proposition,)).successes == (
+        TransitionCompleted(execution_id, arc),
     )
     assert service.current_node_id() == final_id
 

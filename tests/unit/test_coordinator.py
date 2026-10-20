@@ -7,11 +7,12 @@ import pytest
 
 from tripwheel.coordinator import Coordinator
 from tripwheel.driver import (
-    ExecutionNotificationError,
-    NotificationFailuresError,
+    ExecutionOperationError,
+    CoordinationExceptionsError,
     PlanExecutionAlreadyExistsError,
     PlanExecutionID,
     SerialDriver,
+    TransitionCompleted,
 )
 from tripwheel.effect import PlanEffect
 from tripwheel.plan import (
@@ -28,7 +29,7 @@ from tripwheel.util.proposition import LogicalContext, Predicate, Valuation
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-19T17:20:37+00:00"
+__date__ = "2026-10-20T01:47:49+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -78,7 +79,7 @@ def test_coordinator_accepts_explicit_service_execution_id() -> None:
     assert default_driver.current_node_id(second_id) == start_arc.source
 
 
-def test_coordinator_forwards_plan_change_subscriptions() -> None:
+def test_coordinator_forwards_input_notifications() -> None:
     predicate = Predicate("Foo")
     proposition = predicate("bar")
     waiting_id = PlanNodeID("waiting")
@@ -96,15 +97,15 @@ def test_coordinator_forwards_plan_change_subscriptions() -> None:
     coordinator = Coordinator()
 
     reference = coordinator.add_plan(
-        plan, context, execution_id=execution_id, change_keys=(proposition,)
+        plan, context, execution_id=execution_id, input_keys=(proposition,)
     )
 
     driver = coordinator.default_driver
     assert reference == (driver, execution_id)
-    assert driver.notify_change(("unrelated",)).transitions == ()
+    assert coordinator.notify_inputs_changed(("unrelated",)).successes == ()
     assert driver.current_node_id(execution_id) == waiting_id
-    assert driver.notify_change((proposition,)).transitions == (
-        (execution_id, arc),
+    assert coordinator.notify_inputs_changed((proposition,)).successes == (
+        TransitionCompleted(reference, arc),
     )
     assert driver.current_node_id(execution_id) == ready_id
 
@@ -125,59 +126,7 @@ def test_coordinator_leaves_duplicate_rejection_to_driver() -> None:
     assert default_driver.current_node_id(execution_id) == start_arc.source
 
 
-def test_coordinator_notifies_each_shared_driver_once() -> None:
-    predicate = Predicate("Foo")
-    proposition = predicate("bar")
-    trigger = PlanTrigger(proposition)
-    initial_id = PlanNodeID("baz")
-    intermediate_id = PlanNodeID("qux")
-    final_id = PlanNodeID("quux")
-    first_arc = PlanArc(
-        initial_id, intermediate_id, PlanAction("corge"), trigger=trigger
-    )
-    second_arc = PlanArc(
-        intermediate_id, final_id, PlanAction("grault"), trigger=trigger
-    )
-    plan = Plan(
-        nodes=(
-            PlanNode(initial_id),
-            PlanNode(intermediate_id),
-            PlanNode(final_id),
-        ),
-        arcs=(first_arc, second_arc),
-        initial=initial_id,
-    )
-    context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
-    execution_id = PlanExecutionID("garply")
-    coordinator = Coordinator()
-    reference = coordinator.add_plan(
-        plan, context, execution_id=execution_id, change_keys=(proposition,)
-    )
-    other_execution_id = PlanExecutionID("waldo")
-    other_reference = coordinator.add_plan(
-        plan,
-        context,
-        execution_id=other_execution_id,
-        change_keys=(proposition,),
-    )
-
-    observed_transitions = coordinator.notify_change().transitions
-
-    assert observed_transitions == (
-        (reference, first_arc),
-        (other_reference, first_arc),
-    )
-    assert (
-        coordinator.default_driver.current_node_id(execution_id)
-        == intermediate_id
-    )
-    assert (
-        coordinator.default_driver.current_node_id(other_execution_id)
-        == intermediate_id
-    )
-
-
-def test_coordinator_notifies_executions_on_distinct_drivers() -> None:
+def test_coordinator_polls_distinct_drivers() -> None:
     predicate = Predicate("Foo")
     proposition = predicate("bar")
     waiting_id = PlanNodeID("baz")
@@ -197,27 +146,27 @@ def test_coordinator_notifies_executions_on_distinct_drivers() -> None:
     execution_id = PlanExecutionID("corge")
     coordinator = Coordinator(first_driver)
     first_reference = coordinator.add_plan(
-        plan, context, execution_id=execution_id, change_keys=(proposition,)
+        plan, context, execution_id=execution_id, input_keys=(proposition,)
     )
     second_reference = coordinator.add_plan(
         plan,
         context,
         execution_id=execution_id,
         driver=second_driver,
-        change_keys=(proposition,),
+        input_keys=(proposition,),
     )
 
-    observed_transitions = coordinator.notify_change().transitions
+    observed_transitions = coordinator.poll_triggers().successes
 
     assert observed_transitions == (
-        (first_reference, arc),
-        (second_reference, arc),
+        TransitionCompleted(first_reference, arc),
+        TransitionCompleted(second_reference, arc),
     )
     assert first_driver.current_node_id(execution_id) == ready_id
     assert second_driver.current_node_id(execution_id) == ready_id
 
 
-def test_coordinator_notifies_other_drivers_after_execution_failure() -> None:
+def test_coordinator_polls_other_drivers_after_exception() -> None:
     predicate = Predicate("Foo")
     proposition = predicate("bar")
     trigger = PlanTrigger(proposition)
@@ -265,26 +214,80 @@ def test_coordinator_notifies_other_drivers_after_execution_failure() -> None:
         execution_id=successful_id,
         driver=successful_driver,
     )
-    subscription = successful_driver.subscribe_transitions()
+    subscription = successful_driver.subscribe_observations()
 
-    with pytest.raises(NotificationFailuresError) as captured:
-        coordinator.notify_change()
+    with pytest.raises(CoordinationExceptionsError) as captured:
+        coordinator.poll_triggers()
 
     result = captured.value.result
-    failures = result.failures
-    assert len(failures) == 1
-    failure = failures[0]
-    assert isinstance(failure, ExecutionNotificationError)
-    assert failure.driver is failed_driver
-    assert failure.execution_id == failed_id
+    exceptions = result.exceptions
+    assert len(exceptions) == 1
+    exception = exceptions[0]
+    assert isinstance(exception, ExecutionOperationError)
+    assert exception.execution_id == (failed_driver, failed_id)
     assert (
         successful_driver.current_node_id(successful_id)
         == successful_arc.destination
     )
-    assert result.transitions == (
-        ((successful_driver, successful_id), successful_arc),
+    execution_id = (successful_driver, successful_id)
+    assert result.successes == (
+        TransitionCompleted(execution_id, successful_arc),
     )
-    assert subscription.drain() == ((successful_id, successful_arc),)
+    assert subscription.drain() == (
+        TransitionCompleted(successful_id, successful_arc),
+    )
+
+
+def test_coordinator_polls_shared_driver_once() -> None:
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    trigger = PlanTrigger(proposition)
+    initial_id = PlanNodeID("baz")
+    intermediate_id = PlanNodeID("qux")
+    final_id = PlanNodeID("quux")
+    first_arc = PlanArc(
+        initial_id, intermediate_id, PlanAction("corge"), trigger=trigger
+    )
+    second_arc = PlanArc(
+        intermediate_id, final_id, PlanAction("grault"), trigger=trigger
+    )
+    plan = Plan(
+        nodes=(
+            PlanNode(initial_id),
+            PlanNode(intermediate_id),
+            PlanNode(final_id),
+        ),
+        arcs=(first_arc, second_arc),
+        initial=initial_id,
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
+    execution_id = PlanExecutionID("garply")
+    coordinator = Coordinator()
+    reference = coordinator.add_plan(
+        plan, context, execution_id=execution_id, input_keys=(proposition,)
+    )
+    other_execution_id = PlanExecutionID("waldo")
+    other_reference = coordinator.add_plan(
+        plan,
+        context,
+        execution_id=other_execution_id,
+        input_keys=(proposition,),
+    )
+
+    observed_transitions = coordinator.poll_triggers().successes
+
+    assert observed_transitions == (
+        TransitionCompleted(reference, first_arc),
+        TransitionCompleted(other_reference, first_arc),
+    )
+    assert (
+        coordinator.default_driver.current_node_id(execution_id)
+        == intermediate_id
+    )
+    assert (
+        coordinator.default_driver.current_node_id(other_execution_id)
+        == intermediate_id
+    )
 
 
 def test_coordinator_registers_plan_and_returns_service_directly() -> None:
@@ -338,7 +341,7 @@ def test_coordinator_registers_same_execution_id_on_distinct_drivers() -> None:
     assert other_driver.current_node_id(execution_id) == start_arc.source
 
 
-def test_coordinator_returns_partial_success_when_failures_tolerated() -> None:
+def test_coordinator_returns_partial_success_with_exceptions() -> None:
     predicate = Predicate("Foo")
     proposition = predicate("bar")
     context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
@@ -384,14 +387,14 @@ def test_coordinator_returns_partial_success_when_failures_tolerated() -> None:
         driver=completed_driver,
     )
 
-    result = coordinator.notify_change(raise_on_failure=False)
+    result = coordinator.poll_triggers(raise_on_exception=False)
 
-    assert result.transitions == (
-        ((completed_driver, completed_id), completed_arc),
+    execution_id = (completed_driver, completed_id)
+    assert result.successes == (
+        TransitionCompleted(execution_id, completed_arc),
     )
-    assert len(result.failures) == 1
-    assert result.failures[0].driver is failed_driver
-    assert result.failures[0].execution_id == failed_id
+    assert len(result.exceptions) == 1
+    assert result.exceptions[0].execution_id == (failed_driver, failed_id)
 
 
 def test_coordinator_service_can_select_another_driver() -> None:
