@@ -35,7 +35,7 @@ from tripwheel.util.proposition import LogicalContext, Predicate, Valuation
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-20T00:54:29+00:00"
+__date__ = "2026-10-20T17:27:33+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -166,6 +166,32 @@ def test_service_forwards_input_keys_to_driver() -> None:
         TransitionCompleted(execution_id, arc),
     )
     assert service.current_node_id() == final_id
+
+
+def test_service_applicable_controls_restricts_to_exposed_actions() -> None:
+    stopped_id = PlanNodeID("stopped")
+    running_id = PlanNodeID("running")
+    start_action = PlanAction("start")
+    stop_action = PlanAction("stop")
+    start_arc = PlanArc(stopped_id, running_id, start_action)
+    stop_arc = PlanArc(running_id, stopped_id, stop_action)
+    plan = Plan(
+        nodes=(PlanNode(stopped_id), PlanNode(running_id)),
+        arcs=(start_arc, stop_arc),
+        initial=stopped_id,
+    )
+    definition = ServiceDefinition(
+        ServiceID("worker"), plan, controls=(start_action,)
+    )
+    driver = SerialDriver()
+    service = Service(definition, driver, PlanExecutionID("worker"))
+
+    assert service.applicable_controls() == (start_action,)
+    assert service.request_control(start_action) == start_arc
+    assert service.applicable_controls() == ()
+    assert driver.applicable_arcs(PlanExecutionID("worker"), stop_action) == (
+        stop_arc,
+    )
 
 
 def test_service_state_labels_combine_node_and_terminal_groups() -> None:

@@ -43,7 +43,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-20T01:32:20+00:00"
+__date__ = "2026-10-20T17:25:41+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -88,6 +88,49 @@ def _two_node_plan(arc: PlanArc) -> Plan:
         terminal_node_ids=(arc.destination,),
     )
     return plan
+
+
+def test_applicability_inspection_ignores_unavailable_plan_actions() -> None:
+    action = PlanAction("start")
+    arc = PlanArc(PlanNodeID("stopped"), PlanNodeID("running"), action)
+    execution_id = PlanExecutionID("worker")
+    driver = SerialDriver()
+    driver.create_execution(execution_id, _two_node_plan(arc))
+
+    assert driver.applicable_arcs(execution_id, action) == (arc,)
+    assert driver.applicable_arcs(execution_id, PlanAction("unknown")) == ()
+    driver.request_action(execution_id, action)
+    assert driver.applicable_arcs(execution_id, action) == ()
+
+
+def test_applicability_inspection_preserves_edge_trigger_history() -> None:
+    predicate = Predicate("Ready")
+    proposition = predicate("worker")
+    fact = _MutableValue(False)
+    action = PlanAction("start")
+    arc = PlanArc(
+        PlanNodeID("stopped"),
+        PlanNodeID("running"),
+        action,
+        trigger=PlanTrigger(proposition, TriggerMode.POLLED_EDGE),
+        guard=proposition,
+    )
+    execution_id = PlanExecutionID("worker")
+    driver = SerialDriver()
+    driver.create_execution(
+        execution_id,
+        _two_node_plan(arc),
+        _context_from_fact(proposition, fact),
+    )
+    subscription = driver.subscribe_observations()
+
+    assert driver.applicable_arcs(execution_id, action) == ()
+    fact.value = True
+    assert driver.applicable_arcs(execution_id, action) == (arc,)
+    assert subscription.drain() == ()
+    assert driver.poll_triggers().successes == (
+        TransitionCompleted(execution_id, arc),
+    )
 
 
 def test_closed_observation_subscription_retains_observations() -> None:

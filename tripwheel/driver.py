@@ -16,7 +16,7 @@ from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-20T01:11:56+00:00"
+__date__ = "2026-10-20T17:19:46+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -197,6 +197,11 @@ class SerialDriver:
 
     def is_terminal(self, execution_id: PlanExecutionID) -> bool:
         return self._execution(execution_id).is_terminal()
+
+    def applicable_arcs(
+        self, execution_id: PlanExecutionID, action: PlanAction
+    ) -> tuple[PlanArc, ...]:
+        return self._execution(execution_id).applicable_arcs(action)
 
     def request_action(
         self, execution_id: PlanExecutionID, action: PlanAction

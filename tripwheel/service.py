@@ -17,7 +17,7 @@ from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-19T23:42:47+00:00"
+__date__ = "2026-10-20T17:20:39+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -105,6 +105,13 @@ class Service:
             if label is not None and label not in labels:
                 labels.append(label)
         return tuple(labels)
+
+    def applicable_controls(self) -> tuple[PlanAction, ...]:
+        applicable = []
+        for action in self._definition.controls:
+            if self._driver.applicable_arcs(self._execution_id, action):
+                applicable.append(action)
+        return tuple(applicable)
 
     def request_control(self, action: PlanAction) -> PlanArc | None:
         if action not in self._definition.controls:
