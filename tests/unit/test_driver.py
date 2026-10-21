@@ -28,12 +28,16 @@ from tripwheel.plan import (
     PlanTrigger,
     TriggerMode,
 )
-from tripwheel.runtime import PlanActionNotDefinedError
+from tripwheel.runtime import (
+    PlanActionNotDefinedError,
+    TriggerBaselineInitializationError,
+)
 from tripwheel.util.logic import BOOLEAN_LOGIC
 from tripwheel.util.proposition import (
     EMPTY_VALUATION,
     AtomicProposition,
     Conjunction,
+    ConstantProposition,
     FluentInterpretation,
     LogicalContext,
     Predicate,
@@ -43,7 +47,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-20T17:25:41+00:00"
+__date__ = "2026-10-21T03:38:28+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -80,6 +84,47 @@ def _fail_effect(_effect: PlanEffect) -> None:
     raise OSError("cannot apply")
 
 
+def _fail_destination_baseline() -> bool:
+    raise OSError("baseline unavailable")
+
+
+def _plan_with_unavailable_destination_baseline(
+    enter_trigger: PlanTrigger | None = None,
+) -> tuple[Plan, PlanArc, LogicalContext[bool]]:
+    initial_node_id = PlanNodeID("foo")
+    middle_node_id = PlanNodeID("bar")
+    final_node_id = PlanNodeID("baz")
+    predicate = Predicate("Qux")
+    proposition = predicate("quux")
+    enter_arc = PlanArc(
+        initial_node_id,
+        middle_node_id,
+        PlanAction("corge"),
+        trigger=enter_trigger,
+    )
+    edge_trigger = PlanTrigger(proposition, TriggerMode.POLLED_EDGE)
+    edge_arc = PlanArc(
+        middle_node_id,
+        final_node_id,
+        PlanAction("grault"),
+        trigger=edge_trigger,
+    )
+    plan = Plan(
+        nodes=(
+            PlanNode(initial_node_id),
+            PlanNode(middle_node_id),
+            PlanNode(final_node_id),
+        ),
+        arcs=(enter_arc, edge_arc),
+        initial=initial_node_id,
+    )
+    interpretation = FluentInterpretation(
+        {proposition: _fail_destination_baseline}
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    return plan, enter_arc, context
+
+
 def _two_node_plan(arc: PlanArc) -> Plan:
     plan = Plan(
         nodes=(PlanNode(arc.source), PlanNode(arc.destination)),
@@ -88,6 +133,31 @@ def _two_node_plan(arc: PlanArc) -> Plan:
         terminal_node_ids=(arc.destination,),
     )
     return plan
+
+
+def test_action_result_reports_commit_and_baseline_error() -> None:
+    plan, enter_arc, context = _plan_with_unavailable_destination_baseline()
+    execution_id = PlanExecutionID("garply")
+    driver = SerialDriver()
+    driver.create_execution(execution_id, plan, context)
+    subscription = driver.subscribe_observations()
+
+    result = driver.request_action_result(execution_id, enter_arc.action)
+
+    success = TransitionCompleted(execution_id, enter_arc, ActionRequestID(0))
+    assert result.successes == (success,)
+    assert result.failures == ()
+    assert len(result.exceptions) == 1
+    exception = result.exceptions[0]
+    assert isinstance(exception.error, TriggerBaselineInitializationError)
+    assert exception.error.arc == enter_arc
+    assert isinstance(exception.error.__cause__, OSError)
+    assert driver.current_node_id(execution_id) == enter_arc.destination
+    assert subscription.drain() == (
+        ActionRequested(execution_id, enter_arc.action, ActionRequestID(0)),
+        success,
+        exception,
+    )
 
 
 def test_applicability_inspection_ignores_unavailable_plan_actions() -> None:
@@ -189,6 +259,30 @@ def test_compound_trigger_responds_to_independent_notifications() -> None:
         TransitionCompleted(execution_id, arc),
     )
     assert driver.current_node_id(execution_id) == final_id
+
+
+def test_direct_action_raises_after_committing_destination() -> None:
+    plan, enter_arc, context = _plan_with_unavailable_destination_baseline()
+    execution_id = PlanExecutionID("garply")
+    driver = SerialDriver()
+    driver.create_execution(execution_id, plan, context)
+    subscription = driver.subscribe_observations()
+
+    with pytest.raises(TriggerBaselineInitializationError) as caught:
+        driver.request_action(execution_id, enter_arc.action)
+
+    assert caught.value.arc == enter_arc
+    assert isinstance(caught.value.__cause__, OSError)
+    assert driver.current_node_id(execution_id) == enter_arc.destination
+    observations = subscription.drain()
+    assert observations[0] == ActionRequested(
+        execution_id, enter_arc.action, ActionRequestID(0)
+    )
+    assert observations[1] == TransitionCompleted(
+        execution_id, enter_arc, ActionRequestID(0)
+    )
+    assert isinstance(observations[2], ExecutionOperationError)
+    assert observations[2].error is caught.value
 
 
 def test_driver_creates_and_addresses_independent_executions() -> None:
@@ -529,6 +623,30 @@ def test_poll_continues_after_execution_exceptions() -> None:
     assert observations[0] == result.successes[0]
     assert observations[1] is exception
     assert observations[2] == result.successes[1]
+
+
+def test_poll_reports_committed_transition_before_baseline_error() -> None:
+    enter_condition = ConstantProposition(True)
+    enter_trigger = PlanTrigger(enter_condition)
+    plan, enter_arc, context = _plan_with_unavailable_destination_baseline(
+        enter_trigger
+    )
+    execution_id = PlanExecutionID("garply")
+    driver = SerialDriver()
+    driver.create_execution(execution_id, plan, context)
+    subscription = driver.subscribe_observations()
+
+    with pytest.raises(CoordinationExceptionsError) as caught:
+        driver.poll_triggers()
+
+    result = caught.value.result
+    success = TransitionCompleted(execution_id, enter_arc)
+    assert result.successes == (success,)
+    assert len(result.exceptions) == 1
+    exception = result.exceptions[0]
+    assert isinstance(exception.error, TriggerBaselineInitializationError)
+    assert driver.current_node_id(execution_id) == enter_arc.destination
+    assert subscription.drain() == (success, exception)
 
 
 def test_poll_reports_success_despite_exception() -> None:

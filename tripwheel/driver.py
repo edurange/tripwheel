@@ -10,13 +10,13 @@ import typing
 from tripwheel.effect import PlanEffect
 from tripwheel.exceptions import TripwheelBaseException
 from tripwheel.plan import Plan, PlanAction, PlanArc, PlanNodeID
-from tripwheel.runtime import PlanExecution
+from tripwheel.runtime import PlanExecution, TriggerBaselineInitializationError
 from tripwheel.util.proposition import LogicalContext
 from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-20T17:19:46+00:00"
+__date__ = "2026-10-21T02:33:05+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -228,6 +228,18 @@ class SerialDriver:
             node_id = execution.current_node_id
             try:
                 arc = execution.apply_action(action)
+            except TriggerBaselineInitializationError as error:
+                success = TransitionCompleted(
+                    execution_id, error.arc, request_id
+                )
+                exception = ExecutionOperationError(
+                    execution_id, error, request_id
+                )
+                self._record_observation(success)
+                self._record_observation(exception)
+                result = CoordinationResult(
+                    successes=(success,), exceptions=(exception,)
+                )
             except Exception as error:
                 exception = ExecutionOperationError(
                     execution_id, error, request_id
@@ -292,6 +304,14 @@ class SerialDriver:
                     continue
                 try:
                     arc = execution.apply_triggered_action()
+                except TriggerBaselineInitializationError as error:
+                    success = TransitionCompleted(execution_id, error.arc)
+                    successes.append(success)
+                    self._record_observation(success)
+                    exception = ExecutionOperationError(execution_id, error)
+                    exceptions.append(exception)
+                    self._record_observation(exception)
+                    continue
                 except Exception as error:
                     exception = ExecutionOperationError(execution_id, error)
                     exceptions.append(exception)

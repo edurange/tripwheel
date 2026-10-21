@@ -8,7 +8,6 @@ import pytest
 from tripwheel.effect import (
     PlanEffect,
     PlanEffectApplicationError,
-    PlanEffectCommitError,
     PlanEffectMechanismMissingError,
 )
 from tripwheel.execution import Execution, ExecutionAtom
@@ -31,6 +30,7 @@ from tripwheel.runtime import (
     PlanActionNotDefinedError,
     PlanExecution,
     PlanLogicalContextMissingError,
+    TriggerBaselineInitializationError,
 )
 from tripwheel.util.logic import BOOLEAN_LOGIC
 from tripwheel.util.proposition import (
@@ -43,7 +43,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-19T23:55:28+00:00"
+__date__ = "2026-10-21T02:45:38+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -54,6 +54,17 @@ class _MutableValue:
         self.value = value
 
     def read(self) -> bool:
+        return self.value
+
+
+class _IntermittentValue:
+    def __init__(self, value: bool, available: bool = True) -> None:
+        self.value = value
+        self.available = available
+
+    def read(self) -> bool:
+        if not self.available:
+            raise OSError("source unavailable")
         return self.value
 
 
@@ -139,7 +150,7 @@ def test_execution_recognizes_declared_terminal_node() -> None:
     assert execution.is_terminal() is True
 
 
-def test_failed_destination_entry_preserves_acquired_realization() -> None:
+def test_failed_destination_baseline_preserves_committed_transition() -> None:
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
     final_node_id = PlanNodeID("baz")
@@ -176,12 +187,61 @@ def test_failed_destination_entry_preserves_acquired_realization() -> None:
     )
     execution = PlanExecution(plan, logic, acquirer.acquire)
 
-    with pytest.raises(PlanEffectCommitError) as caught:
+    with pytest.raises(TriggerBaselineInitializationError) as caught:
         execution.apply_action(launch_arc.action)
-    assert caught.value.effect == request
+    assert caught.value.arc == launch_arc
+    assert caught.value.node_id == destination_node_id
     assert isinstance(caught.value.__cause__, OSError)
-    assert execution.current_node_id == initial_node_id
+    assert execution.current_node_id == destination_node_id
     assert registry.lookup(request.id) is acquired
+
+
+def test_failed_poll_preserves_edge_history() -> None:
+    initial_node_id = PlanNodeID("foo")
+    destination_node_id = PlanNodeID("bar")
+    first_predicate = Predicate("Baz")
+    first_proposition = first_predicate("qux")
+    second_predicate = Predicate("Quux")
+    second_proposition = second_predicate("corge")
+    first_value = _MutableValue(False)
+    second_value = _IntermittentValue(False)
+    interpretation = FluentInterpretation(
+        {
+            first_proposition: first_value.read,
+            second_proposition: second_value.read,
+        }
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    edge_trigger = PlanTrigger(first_proposition, TriggerMode.POLLED_EDGE)
+    level_trigger = PlanTrigger(second_proposition, TriggerMode.LEVEL)
+    edge_arc = PlanArc(
+        initial_node_id,
+        destination_node_id,
+        PlanAction("grault"),
+        trigger=edge_trigger,
+    )
+    level_arc = PlanArc(
+        initial_node_id,
+        destination_node_id,
+        PlanAction("garply"),
+        trigger=level_trigger,
+    )
+    plan = Plan(
+        nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
+        arcs=(edge_arc, level_arc),
+        initial=initial_node_id,
+    )
+    execution = PlanExecution(plan, context)
+    first_value.value = True
+    second_value.available = False
+
+    with pytest.raises(OSError, match="source unavailable"):
+        execution.apply_triggered_action()
+    assert execution.current_node_id == initial_node_id
+
+    second_value.available = True
+    assert execution.apply_triggered_action() == edge_arc
+    assert execution.current_node_id == destination_node_id
 
 
 def test_failed_realization_leaves_recovery_action_available() -> None:
@@ -493,6 +553,49 @@ def test_realization_requires_acquisition_mechanism() -> None:
     with pytest.raises(PlanEffectMechanismMissingError):
         execution.apply_action(action)
     assert execution.current_node_id == initial_node_id
+
+
+def test_recovered_baseline_does_not_fabricate_rising_edge() -> None:
+    initial_node_id = PlanNodeID("foo")
+    middle_node_id = PlanNodeID("bar")
+    final_node_id = PlanNodeID("baz")
+    predicate = Predicate("Qux")
+    proposition = predicate("quux")
+    source = _IntermittentValue(True, available=False)
+    interpretation = FluentInterpretation({proposition: source.read})
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    enter_action = PlanAction("corge")
+    enter_arc = PlanArc(initial_node_id, middle_node_id, enter_action)
+    edge_trigger = PlanTrigger(proposition, TriggerMode.POLLED_EDGE)
+    edge_arc = PlanArc(
+        middle_node_id,
+        final_node_id,
+        PlanAction("grault"),
+        trigger=edge_trigger,
+    )
+    plan = Plan(
+        nodes=(
+            PlanNode(initial_node_id),
+            PlanNode(middle_node_id),
+            PlanNode(final_node_id),
+        ),
+        arcs=(enter_arc, edge_arc),
+        initial=initial_node_id,
+    )
+    execution = PlanExecution(plan, context)
+
+    with pytest.raises(TriggerBaselineInitializationError):
+        execution.apply_action(enter_action)
+    assert execution.current_node_id == middle_node_id
+    with pytest.raises(OSError, match="source unavailable"):
+        execution.apply_triggered_action()
+
+    source.available = True
+    assert execution.apply_triggered_action() is None
+    source.value = False
+    assert execution.apply_triggered_action() is None
+    source.value = True
+    assert execution.apply_triggered_action() == edge_arc
 
 
 def test_satisfied_guard_allows_action_traversal(
