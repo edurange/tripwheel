@@ -7,6 +7,7 @@ import pytest
 
 from tripwheel.coordinator import Coordinator
 from tripwheel.driver import (
+    ApplicabilityChanged,
     ExecutionOperationError,
     CoordinationExceptionsError,
     PlanExecutionAlreadyExistsError,
@@ -29,7 +30,7 @@ from tripwheel.util.proposition import LogicalContext, Predicate, Valuation
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-20T01:47:49+00:00"
+__date__ = "2026-10-21T17:38:39+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -108,6 +109,40 @@ def test_coordinator_forwards_input_notifications() -> None:
         TransitionCompleted(reference, arc),
     )
     assert driver.current_node_id(execution_id) == ready_id
+
+
+def test_coordinator_forwards_plan_applicability_tracking() -> None:
+    plan, start_arc = _two_node_plan()
+    execution_id = PlanExecutionID("worker")
+    coordinator = Coordinator()
+    coordinator.add_plan(
+        plan, execution_id=execution_id, track_applicability=True
+    )
+    driver = coordinator.default_driver
+    subscription = driver.subscribe_observations()
+
+    assert driver.request_action(execution_id, start_arc.action) == start_arc
+    observations = subscription.drain()
+    assert len(observations) == 3
+    assert isinstance(observations[2], ApplicabilityChanged)
+    assert observations[2].execution_id == execution_id
+    assert observations[2].became_inapplicable == (start_arc,)
+
+
+def test_coordinator_forwards_service_applicability_tracking() -> None:
+    plan, start_arc = _two_node_plan()
+    definition = ServiceDefinition(
+        ServiceID("worker"), plan, controls=(start_arc.action,)
+    )
+    coordinator = Coordinator()
+    service = coordinator.add_service(definition, track_applicability=True)
+    subscription = coordinator.default_driver.subscribe_observations()
+
+    assert service.request_control(start_arc.action) == start_arc
+    observations = subscription.drain()
+    assert len(observations) == 3
+    assert isinstance(observations[2], ApplicabilityChanged)
+    assert observations[2].became_inapplicable == (start_arc,)
 
 
 def test_coordinator_leaves_duplicate_rejection_to_driver() -> None:

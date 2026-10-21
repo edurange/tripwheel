@@ -21,7 +21,7 @@ from tripwheel.util.proposition import LogicalContext
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-20T01:15:02+00:00"
+__date__ = "2026-10-21T17:20:08+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -55,12 +55,18 @@ class Coordinator:
         driver: SerialDriver | None = None,
         apply_effect: typing.Callable[[PlanEffect], None] | None = None,
         input_keys: collections.abc.Iterable[InputKey] = (),
+        track_applicability: bool = False,
     ) -> CoordinatorKey:
         selected_driver = driver
         if selected_driver is None:
             selected_driver = self.default_driver
         selected_driver.create_execution(
-            execution_id, plan, context, apply_effect, input_keys
+            execution_id,
+            plan,
+            context,
+            apply_effect,
+            input_keys,
+            track_applicability=track_applicability,
         )
         reference = (selected_driver, execution_id)
         self._registrations[reference] = None
@@ -75,6 +81,7 @@ class Coordinator:
         driver: SerialDriver | None = None,
         apply_effect: typing.Callable[[PlanEffect], None] | None = None,
         input_keys: collections.abc.Iterable[InputKey] = (),
+        track_applicability: bool = False,
     ) -> Service:
         selected_driver = driver
         if selected_driver is None:
@@ -89,6 +96,7 @@ class Coordinator:
             context,
             apply_effect,
             input_keys,
+            track_applicability=track_applicability,
         )
         self._registrations[selected_driver, selected_id] = service
         return service

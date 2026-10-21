@@ -27,6 +27,8 @@ from tripwheel.realization import (
     RealizationRegistry,
 )
 from tripwheel.runtime import (
+    ApplicabilityResynchronization,
+    ApplicabilityTrackingError,
     PlanActionNotDefinedError,
     PlanExecution,
     PlanLogicalContextMissingError,
@@ -43,7 +45,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-21T02:45:38+00:00"
+__date__ = "2026-10-21T16:41:21+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -107,6 +109,100 @@ def _two_node_plan(arc: PlanArc) -> Plan:
         initial=arc.source,
     )
     return plan
+
+
+def test_applicability_tracking_reports_guard_changes() -> None:
+    initial_node_id = PlanNodeID("initial")
+    destination_node_id = PlanNodeID("destination")
+    predicate = Predicate("Ready")
+    proposition = predicate("worker")
+    fact = _MutableValue(False)
+    interpretation = FluentInterpretation({proposition: fact.read})
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    arc = PlanArc(
+        initial_node_id,
+        destination_node_id,
+        PlanAction("start"),
+        guard=proposition,
+    )
+    plan = _two_node_plan(arc)
+    execution = PlanExecution(plan, context, track_applicability=True)
+
+    assert execution._refresh_applicability() is None
+    fact.value = True
+    applicability = execution._refresh_applicability()
+    assert applicability.became_applicable == (arc,)
+    assert applicability.became_inapplicable == ()
+    assert execution._refresh_applicability() is None
+    fact.value = False
+    applicability = execution._refresh_applicability()
+    assert applicability.became_applicable == ()
+    assert applicability.became_inapplicable == (arc,)
+
+
+def test_applicability_tracking_resynchronizes_after_failed_sample() -> None:
+    initial_node_id = PlanNodeID("initial")
+    destination_node_id = PlanNodeID("destination")
+    predicate = Predicate("Ready")
+    proposition = predicate("worker")
+    source = _IntermittentValue(True)
+    interpretation = FluentInterpretation({proposition: source.read})
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    arc = PlanArc(
+        initial_node_id,
+        destination_node_id,
+        PlanAction("start"),
+        guard=proposition,
+    )
+    plan = _two_node_plan(arc)
+    execution = PlanExecution(plan, context, track_applicability=True)
+    source.available = False
+
+    with pytest.raises(ApplicabilityTrackingError) as caught:
+        execution._refresh_applicability()
+    assert isinstance(caught.value.__cause__, OSError)
+
+    source.available = True
+    applicability = execution._refresh_applicability()
+    assert isinstance(applicability, ApplicabilityResynchronization)
+    assert applicability.applicable_arcs == (arc,)
+    assert execution._refresh_applicability() is None
+
+
+def test_applicability_tracks_alternative_arcs_independently() -> None:
+    stopped_id = PlanNodeID("stopped")
+    running_id = PlanNodeID("running")
+    fallback_id = PlanNodeID("fallback")
+    predicate = Predicate("Ready")
+    proposition = predicate("worker")
+    readiness = _MutableValue(False)
+    interpretation = FluentInterpretation({proposition: readiness.read})
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    start_action = PlanAction("start")
+    ready_arc = PlanArc(
+        stopped_id, running_id, start_action, guard=proposition
+    )
+    fallback_arc = PlanArc(stopped_id, fallback_id, start_action)
+    plan = Plan(
+        nodes=(
+            PlanNode(stopped_id),
+            PlanNode(running_id),
+            PlanNode(fallback_id),
+        ),
+        arcs=(ready_arc, fallback_arc),
+        initial=stopped_id,
+    )
+    execution = PlanExecution(plan, context, track_applicability=True)
+
+    assert execution._refresh_applicability() is None
+    readiness.value = True
+    applicability = execution._refresh_applicability()
+    assert applicability.became_applicable == (ready_arc,)
+    assert applicability.became_inapplicable == ()
+    readiness.value = False
+    applicability = execution._refresh_applicability()
+    assert applicability.became_applicable == ()
+    assert applicability.became_inapplicable == (ready_arc,)
 
 
 def test_apply_action_ignores_undefined_action() -> None:

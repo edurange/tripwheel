@@ -9,6 +9,8 @@ from tripwheel.driver import (
     ActionInapplicable,
     ActionRequestID,
     ActionRequested,
+    ApplicabilityChanged,
+    ApplicabilityResynchronized,
     DriverOperationInProgressError,
     ExecutionOperationError,
     CoordinationExceptionsError,
@@ -29,6 +31,7 @@ from tripwheel.plan import (
     TriggerMode,
 )
 from tripwheel.runtime import (
+    ApplicabilityTrackingError,
     PlanActionNotDefinedError,
     TriggerBaselineInitializationError,
 )
@@ -47,7 +50,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-21T03:38:28+00:00"
+__date__ = "2026-10-21T17:21:03+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -58,6 +61,17 @@ class _MutableValue:
         self.value = value
 
     def read(self) -> bool:
+        return self.value
+
+
+class _IntermittentValue:
+    def __init__(self, value: bool) -> None:
+        self.value = value
+        self.available = True
+
+    def read(self) -> bool:
+        if not self.available:
+            raise OSError("source unavailable")
         return self.value
 
 
@@ -133,6 +147,38 @@ def _two_node_plan(arc: PlanArc) -> Plan:
         terminal_node_ids=(arc.destination,),
     )
     return plan
+
+
+def test_action_reports_applicability_after_transition() -> None:
+    stopped_id = PlanNodeID("stopped")
+    running_id = PlanNodeID("running")
+    start_arc = PlanArc(stopped_id, running_id, PlanAction("start"))
+    stop_arc = PlanArc(running_id, stopped_id, PlanAction("stop"))
+    plan = Plan(
+        nodes=(PlanNode(stopped_id), PlanNode(running_id)),
+        arcs=(start_arc, stop_arc),
+        initial=stopped_id,
+    )
+    execution_id = PlanExecutionID("worker")
+    driver = SerialDriver()
+    driver.create_execution(execution_id, plan, track_applicability=True)
+    subscription = driver.subscribe_observations()
+
+    result = driver.request_action_result(execution_id, start_arc.action)
+
+    assert result.successes == (
+        TransitionCompleted(execution_id, start_arc, ActionRequestID(0)),
+    )
+    assert result.exceptions == ()
+    observations = subscription.drain()
+    assert len(observations) == 3
+    assert isinstance(observations[0], ActionRequested)
+    assert observations[1] == result.successes[0]
+    applicability = observations[2]
+    assert isinstance(applicability, ApplicabilityChanged)
+    assert applicability.request_id == ActionRequestID(0)
+    assert applicability.became_applicable == (stop_arc,)
+    assert applicability.became_inapplicable == (start_arc,)
 
 
 def test_action_result_reports_commit_and_baseline_error() -> None:
@@ -440,6 +486,46 @@ def test_input_dependencies_apply_across_plan_states() -> None:
         TransitionCompleted(execution_id, second_arc),
     )
     assert driver.current_node_id(execution_id) == final_id
+
+
+def test_input_notification_reports_applicability_changes() -> None:
+    predicate = Predicate("Ready")
+    proposition = predicate("worker")
+    fact = _MutableValue(False)
+    arc = PlanArc(
+        PlanNodeID("stopped"),
+        PlanNodeID("running"),
+        PlanAction("start"),
+        guard=proposition,
+    )
+    execution_id = PlanExecutionID("worker")
+    driver = SerialDriver()
+    driver.create_execution(
+        execution_id,
+        _two_node_plan(arc),
+        _context_from_fact(proposition, fact),
+        input_keys=(proposition,),
+        track_applicability=True,
+    )
+    subscription = driver.subscribe_observations()
+
+    fact.value = True
+    result = driver.notify_inputs_changed((proposition,))
+    assert result.successes == result.failures == result.exceptions == ()
+    observations = subscription.drain()
+    assert len(observations) == 1
+    assert isinstance(observations[0], ApplicabilityChanged)
+    assert observations[0].execution_id == execution_id
+    assert observations[0].became_applicable == (arc,)
+    assert observations[0].became_inapplicable == ()
+
+    fact.value = False
+    driver.notify_inputs_changed((proposition,))
+    observations = subscription.drain()
+    assert len(observations) == 1
+    assert isinstance(observations[0], ApplicabilityChanged)
+    assert observations[0].became_applicable == ()
+    assert observations[0].became_inapplicable == (arc,)
 
 
 def test_notification_selects_input_dependents() -> None:
@@ -837,6 +923,60 @@ def test_result_interface_captures_undefined_action_exception() -> None:
     assert len(result.exceptions) == 1
     assert isinstance(result.exceptions[0].error, PlanActionNotDefinedError)
     assert result.exceptions[0].execution_id == execution_id
+
+
+def test_tracking_error_retains_transition_and_resynchronizes() -> None:
+    start_id = PlanNodeID("stopped")
+    running_id = PlanNodeID("running")
+    finished_id = PlanNodeID("finished")
+    predicate = Predicate("Ready")
+    proposition = predicate("worker")
+    readiness = _IntermittentValue(True)
+    start_arc = PlanArc(start_id, running_id, PlanAction("start"))
+    finish_arc = PlanArc(
+        running_id, finished_id, PlanAction("finish"), guard=proposition
+    )
+    plan = Plan(
+        nodes=(
+            PlanNode(start_id),
+            PlanNode(running_id),
+            PlanNode(finished_id),
+        ),
+        arcs=(start_arc, finish_arc),
+        initial=start_id,
+    )
+    execution_id = PlanExecutionID("worker")
+    driver = SerialDriver()
+    interpretation = FluentInterpretation({proposition: readiness.read})
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    driver.create_execution(
+        execution_id, plan, context, track_applicability=True
+    )
+    subscription = driver.subscribe_observations()
+    readiness.available = False
+
+    result = driver.request_action_result(execution_id, start_arc.action)
+
+    assert result.successes == (
+        TransitionCompleted(execution_id, start_arc, ActionRequestID(0)),
+    )
+    assert len(result.exceptions) == 1
+    assert isinstance(result.exceptions[0].error, ApplicabilityTrackingError)
+    assert driver.current_node_id(execution_id) == running_id
+    observations = subscription.drain()
+    assert len(observations) == 3
+    assert isinstance(observations[0], ActionRequested)
+    assert observations[1] is result.successes[0]
+    assert observations[2] is result.exceptions[0]
+
+    readiness.available = True
+    result = driver.poll_triggers()
+    assert result.successes == result.exceptions == ()
+    observations = subscription.drain()
+    assert len(observations) == 1
+    assert isinstance(observations[0], ApplicabilityResynchronized)
+    assert observations[0].execution_id == execution_id
+    assert observations[0].applicable_arcs == (finish_arc,)
 
 
 def test_undefined_action_raises_and_is_observed() -> None:

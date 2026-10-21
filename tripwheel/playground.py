@@ -6,6 +6,7 @@
 import sys
 import time
 
+from tripwheel.coordinator import Coordinator
 from tripwheel.driver import PlanExecutionID, SerialDriver
 from tripwheel.plan import (
     Plan,
@@ -54,7 +55,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-20T01:24:17+00:00"
+__date__ = "2026-10-21T19:39:27+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -63,12 +64,75 @@ __status__ = "Development"
 PYTHON_EXECUTABLE_PATH = sys.executable
 
 
+class _IntermittentValue:
+    def __init__(self, value: bool) -> None:
+        self.value = value
+        self.available = True
+
+    def read(self) -> bool:
+        if not self.available:
+            raise OSError("source unavailable")
+        return self.value
+
+
 class _MutableValue:
     def __init__(self, value: bool) -> None:
         self.value = value
 
     def read(self) -> bool:
         return self.value
+
+
+def demo_coordinator_polls_executions_on_multiple_drivers() -> None:
+    print("Demo: Coordinator polls executions on multiple drivers")
+    initial_node_id = PlanNodeID("foo")
+    destination_node_id = PlanNodeID("bar")
+    action = PlanAction("baz")
+    trigger = PlanTrigger(ConstantProposition(True), TriggerMode.LEVEL)
+    arc = PlanArc(
+        initial_node_id, destination_node_id, action, trigger=trigger
+    )
+    plan = Plan(
+        nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
+        arcs=(arc,),
+        initial=initial_node_id,
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+    execution_id = PlanExecutionID("qux")
+    first_driver = SerialDriver()
+    second_driver = SerialDriver()
+    coordinator = Coordinator(first_driver)
+    coordinator.add_plan(plan, context, execution_id=execution_id)
+    coordinator.add_plan(
+        plan, context, execution_id=execution_id, driver=second_driver
+    )
+
+    coordinator.poll_triggers()
+    observed_first_node_id = first_driver.current_node_id(execution_id)
+    observed_second_node_id = second_driver.current_node_id(execution_id)
+
+    print(f"{destination_node_id=}")
+    print(f"{observed_first_node_id=}")
+    first_success = observed_first_node_id == destination_node_id
+    eq_string = "=="
+    if not first_success:
+        eq_string = "!="
+    print("observed_first_node_id " + eq_string + " destination_node_id")
+
+    print(f"{observed_second_node_id=}")
+    second_success = observed_second_node_id == destination_node_id
+    eq_string = "=="
+    if not second_success:
+        eq_string = "!="
+    print("observed_second_node_id " + eq_string + " destination_node_id")
+
+    success = first_success and second_success
+    print(f"({type(coordinator).__name__}): ", end="")
+    if success:
+        print("Both drivers advanced their executions")
+    else:
+        print("The two drivers did not both advance")
+    print()
 
 
 def demo_fluent_interpretation_reflects_changed_source_value() -> None:
@@ -711,6 +775,45 @@ def demo_serial_driver_advances_two_plans_after_shared_fact_changes() -> None:
     print()
 
 
+def demo_serial_driver_correlates_action_observations() -> None:
+    print("Demo: SerialDriver correlates an action request with transition")
+    initial_node_id = PlanNodeID("foo")
+    destination_node_id = PlanNodeID("bar")
+    action = PlanAction("baz")
+    arc = PlanArc(initial_node_id, destination_node_id, action)
+    plan = Plan(
+        nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
+        arcs=(arc,),
+        initial=initial_node_id,
+    )
+    execution_id = PlanExecutionID("qux")
+    driver = SerialDriver()
+    driver.create_execution(execution_id, plan)
+    subscription = driver.subscribe_observations()
+
+    driver.request_action(execution_id, action)
+    request_observation, transition_observation = subscription.drain()
+    observed_request_id = request_observation.request_id
+    observed_transition_request_id = transition_observation.request_id
+
+    print(f"{observed_request_id=}")
+    print(f"{observed_transition_request_id=}")
+    success = observed_transition_request_id == observed_request_id
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print(
+        "observed_transition_request_id " + eq_string + " observed_request_id"
+    )
+
+    print(f"({type(driver).__name__}): ", end="")
+    if success:
+        print("The completed transition identifies its originating request")
+    else:
+        print("The transition does not identify the observed request")
+    print()
+
+
 def demo_serial_driver_notifies_subscribed_execution() -> None:
     print("Demo: SerialDriver responds to a subscribed change")
     foo_predicate = Predicate("Foo")
@@ -803,6 +906,159 @@ def demo_serial_driver_notifies_subscribed_execution() -> None:
     print()
 
 
+def demo_serial_driver_reports_guarded_arc_becoming_applicable() -> None:
+    print("Demo: SerialDriver reports a guarded arc becoming applicable")
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    fact = _MutableValue(False)
+    interpretation = FluentInterpretation({proposition: fact.read})
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    initial_node_id = PlanNodeID("baz")
+    destination_node_id = PlanNodeID("qux")
+    action = PlanAction("quux")
+    arc = PlanArc(
+        initial_node_id, destination_node_id, action, guard=proposition
+    )
+    plan = Plan(
+        nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
+        arcs=(arc,),
+        initial=initial_node_id,
+    )
+    execution_id = PlanExecutionID("corge")
+    driver = SerialDriver()
+    driver.create_execution(
+        execution_id,
+        plan,
+        context,
+        input_keys=(proposition,),
+        track_applicability=True,
+    )
+    subscription = driver.subscribe_observations()
+    expected_newly_applicable_arcs = (arc,)
+
+    fact.value = True
+    driver.notify_inputs_changed((proposition,))
+    observed_change = subscription.drain()[0]
+    observed_newly_applicable_arcs = observed_change.became_applicable
+
+    print(f"{expected_newly_applicable_arcs=}")
+    print(f"{observed_newly_applicable_arcs=}")
+    success = observed_newly_applicable_arcs == expected_newly_applicable_arcs
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print(
+        "observed_newly_applicable_arcs "
+        + eq_string
+        + " expected_newly_applicable_arcs"
+    )
+
+    print(f"({type(driver).__name__}): ", end="")
+    if success:
+        print("The input change made the guarded arc applicable")
+    else:
+        print("The guarded arc did not appear as newly applicable")
+    print()
+
+
+def demo_serial_driver_reports_inapplicable_action() -> None:
+    print("Demo: SerialDriver reports a defined but inapplicable action")
+    initial_node_id = PlanNodeID("foo")
+    destination_node_id = PlanNodeID("bar")
+    forward_action = PlanAction("baz")
+    reverse_action = PlanAction("qux")
+    forward_arc = PlanArc(initial_node_id, destination_node_id, forward_action)
+    reverse_arc = PlanArc(destination_node_id, initial_node_id, reverse_action)
+    plan = Plan(
+        nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
+        arcs=(forward_arc, reverse_arc),
+        initial=initial_node_id,
+    )
+    execution_id = PlanExecutionID("quux")
+    driver = SerialDriver()
+    driver.create_execution(execution_id, plan)
+
+    canonical_action = reverse_action
+    result = driver.request_action_result(execution_id, canonical_action)
+    observed_action = result.failures[0].action
+
+    print(f"{canonical_action=}")
+    print(f"{observed_action=}")
+    success = observed_action == canonical_action
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_action " + eq_string + " canonical_action")
+
+    print(f"({type(driver).__name__}): ", end="")
+    if success:
+        print("Defined but unavailable action is reported as inapplicable")
+    else:
+        print("Inapplicable action was not reported as requested")
+    print()
+
+
+def demo_serial_driver_resynchronizes_after_guard_read_failure() -> None:
+    print("Demo: SerialDriver resynchronizes after a guard read failure")
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    fact = _IntermittentValue(True)
+    interpretation = FluentInterpretation({proposition: fact.read})
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    initial_node_id = PlanNodeID("baz")
+    first_destination_id = PlanNodeID("qux")
+    second_destination_id = PlanNodeID("quux")
+    unguarded_arc = PlanArc(
+        initial_node_id, first_destination_id, PlanAction("corge")
+    )
+    guarded_arc = PlanArc(
+        initial_node_id,
+        second_destination_id,
+        PlanAction("grault"),
+        guard=proposition,
+    )
+    plan = Plan(
+        nodes=(
+            PlanNode(initial_node_id),
+            PlanNode(first_destination_id),
+            PlanNode(second_destination_id),
+        ),
+        arcs=(unguarded_arc, guarded_arc),
+        initial=initial_node_id,
+    )
+    execution_id = PlanExecutionID("garply")
+    driver = SerialDriver()
+    driver.create_execution(
+        execution_id, plan, context, track_applicability=True
+    )
+    expected_applicable_arcs = (unguarded_arc, guarded_arc)
+
+    fact.available = False
+    driver.poll_triggers(raise_on_exception=False)
+    subscription = driver.subscribe_observations()
+    fact.available = True
+    driver.poll_triggers()
+    resynchronization = subscription.drain()[0]
+    observed_applicable_arcs = resynchronization.applicable_arcs
+
+    print(f"{expected_applicable_arcs=}")
+    print(f"{observed_applicable_arcs=}")
+    success = observed_applicable_arcs == expected_applicable_arcs
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print(
+        "observed_applicable_arcs " + eq_string + " expected_applicable_arcs"
+    )
+
+    print(f"({type(driver).__name__}): ", end="")
+    if success:
+        print("Recovery reports all currently applicable arcs")
+    else:
+        print("Recovered applicability snapshot is incomplete")
+    print()
+
+
 def demo_service_advances_on_exposed_control() -> None:
     print("Demo: Service advances on an exposed control")
     stopped_id = PlanNodeID("stopped")
@@ -843,6 +1099,45 @@ def demo_service_advances_on_exposed_control() -> None:
         print("Exposed control advances the service to its running state")
     else:
         print("Exposed control did not advance to the running state")
+    print()
+
+
+def demo_service_reports_applicable_controls_after_action() -> None:
+    print("Demo: Service reports applicable controls after a state change")
+    initial_node_id = PlanNodeID("foo")
+    destination_node_id = PlanNodeID("bar")
+    start_action = PlanAction("baz")
+    stop_action = PlanAction("qux")
+    start_arc = PlanArc(initial_node_id, destination_node_id, start_action)
+    stop_arc = PlanArc(destination_node_id, initial_node_id, stop_action)
+    plan = Plan(
+        nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
+        arcs=(start_arc, stop_arc),
+        initial=initial_node_id,
+    )
+    definition = ServiceDefinition(
+        ServiceID("quux"), plan, controls=(start_action, stop_action)
+    )
+    driver = SerialDriver()
+    service = Service(definition, driver, PlanExecutionID("corge"))
+    expected_controls = (stop_action,)
+
+    service.request_control(start_action)
+    observed_controls = service.applicable_controls()
+
+    print(f"{expected_controls=}")
+    print(f"{observed_controls=}")
+    success = observed_controls == expected_controls
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_controls " + eq_string + " expected_controls")
+
+    print(f"({type(service).__name__}): ", end="")
+    if success:
+        print("Applicable controls reflect the service's new state")
+    else:
+        print("Applicable controls do not reflect the new state")
     print()
 
 
@@ -900,8 +1195,9 @@ def demo_service_reports_overlapping_state_labels() -> None:
 
 
 if __name__ == "__main__":
-    demo_logical_context_evaluates_assigned_atomic_proposition()
+    demo_coordinator_polls_executions_on_multiple_drivers()
     demo_fluent_interpretation_reflects_changed_source_value()
+    demo_logical_context_evaluates_assigned_atomic_proposition()
     demo_logical_context_evaluates_conjunction_with_false_operand()
     demo_logical_context_evaluates_disjunction_with_true_operand()
     demo_plan_execution_advances_on_polled_rising_edge()
@@ -910,13 +1206,18 @@ if __name__ == "__main__":
     demo_plan_execution_ignores_initially_satisfied_edge_condition()
     demo_plan_execution_rejects_action_with_unsatisfied_guard()
     demo_plan_execution_retains_process_realization()
-    demo_process_effect_handler_terminates_registered_process()
     demo_process_effect_handler_releases_registered_execution()
+    demo_process_effect_handler_terminates_registered_process()
     demo_process_execution_polls_child_exit_code()
     demo_process_execution_reports_child_exit_status()
     demo_process_return_code_source_polls_registered_execution()
     demo_realization_registry_preserves_execution_identity_on_lookup()
     demo_serial_driver_advances_two_plans_after_shared_fact_changes()
+    demo_serial_driver_correlates_action_observations()
     demo_serial_driver_notifies_subscribed_execution()
+    demo_serial_driver_reports_guarded_arc_becoming_applicable()
+    demo_serial_driver_reports_inapplicable_action()
+    demo_serial_driver_resynchronizes_after_guard_read_failure()
     demo_service_advances_on_exposed_control()
+    demo_service_reports_applicable_controls_after_action()
     demo_service_reports_overlapping_state_labels()

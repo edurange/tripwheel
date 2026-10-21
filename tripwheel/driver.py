@@ -10,23 +10,31 @@ import typing
 from tripwheel.effect import PlanEffect
 from tripwheel.exceptions import TripwheelBaseException
 from tripwheel.plan import Plan, PlanAction, PlanArc, PlanNodeID
-from tripwheel.runtime import PlanExecution, TriggerBaselineInitializationError
+from tripwheel.runtime import (
+    ApplicabilityDelta,
+    ApplicabilityResynchronization,
+    ApplicabilityTrackingError,
+    PlanExecution,
+    TriggerBaselineInitializationError,
+)
 from tripwheel.util.proposition import LogicalContext
 from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-21T02:33:05+00:00"
+__date__ = "2026-10-21T17:14:12+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
 
 
 type DriverObservation = (
-    ActionRequested[PlanExecutionID]
-    | TransitionCompleted[PlanExecutionID]
-    | ActionInapplicable[PlanExecutionID]
+    ActionInapplicable[PlanExecutionID]
+    | ActionRequested[PlanExecutionID]
+    | ApplicabilityChanged[PlanExecutionID]
+    | ApplicabilityResynchronized[PlanExecutionID]
     | ExecutionOperationError[PlanExecutionID]
+    | TransitionCompleted[PlanExecutionID]
 )
 type InputKey = collections.abc.Hashable
 
@@ -127,6 +135,21 @@ class CoordinationResult[IDTYPE]:
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
+class ApplicabilityChanged[IDTYPE]:
+    execution_id: IDTYPE
+    became_applicable: tuple[PlanArc, ...]
+    became_inapplicable: tuple[PlanArc, ...]
+    request_id: ActionRequestID | None = None
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class ApplicabilityResynchronized[IDTYPE]:
+    execution_id: IDTYPE
+    applicable_arcs: tuple[PlanArc, ...]
+    request_id: ActionRequestID | None = None
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
 class PlanExecutionID(Symbol):
     pass
 
@@ -178,13 +201,20 @@ class SerialDriver:
         logic: LogicalContext[TVAL] | None = None,
         apply_effect: typing.Callable[[PlanEffect], None] | None = None,
         input_keys: collections.abc.Iterable[InputKey] = (),
+        *,
+        track_applicability: bool = False,
     ) -> None:
         self._enter_operation()
         try:
             if execution_id in self._executions:
                 raise PlanExecutionAlreadyExistsError(execution_id)
             keys = set(input_keys)
-            execution = PlanExecution(plan, logic, apply_effect)
+            execution = PlanExecution(
+                plan,
+                logic,
+                apply_effect,
+                track_applicability=track_applicability,
+            )
             self._executions[execution_id] = execution
             for key in keys:
                 dependents = self._input_dependents.setdefault(key, set())
@@ -247,18 +277,31 @@ class SerialDriver:
                 self._record_observation(exception)
                 result = CoordinationResult(exceptions=(exception,))
             else:
+                successes = ()
+                failures = ()
                 if arc is None:
                     failure = ActionInapplicable(
                         execution_id, action, node_id, request_id
                     )
                     self._record_observation(failure)
-                    result = CoordinationResult(failures=(failure,))
+                    failures = (failure,)
                 else:
                     success = TransitionCompleted(
                         execution_id, arc, request_id
                     )
                     self._record_observation(success)
-                    result = CoordinationResult(successes=(success,))
+                    successes = (success,)
+                tracking_exception = self._refresh_execution_applicability(
+                    execution_id, execution, request_id
+                )
+                exceptions = ()
+                if tracking_exception is not None:
+                    exceptions = (tracking_exception,)
+                result = CoordinationResult(
+                    successes=successes,
+                    failures=failures,
+                    exceptions=exceptions,
+                )
         finally:
             self._leave_operation()
         return result
@@ -321,6 +364,11 @@ class SerialDriver:
                     success = TransitionCompleted(execution_id, arc)
                     successes.append(success)
                     self._record_observation(success)
+                tracking_exception = self._refresh_execution_applicability(
+                    execution_id, execution
+                )
+                if tracking_exception is not None:
+                    exceptions.append(tracking_exception)
         finally:
             self._leave_operation()
         result = CoordinationResult(
@@ -329,6 +377,35 @@ class SerialDriver:
         if raise_on_exception:
             result.raise_for_exceptions()
         return result
+
+    def _refresh_execution_applicability(
+        self,
+        execution_id: PlanExecutionID,
+        execution: PlanExecution[typing.Any],
+        request_id: ActionRequestID | None = None,
+    ) -> ExecutionOperationError[PlanExecutionID] | None:
+        try:
+            report = execution._refresh_applicability()
+        except ApplicabilityTrackingError as error:
+            exception = ExecutionOperationError(
+                execution_id, error, request_id
+            )
+            self._record_observation(exception)
+            return exception
+        if isinstance(report, ApplicabilityDelta):
+            observation = ApplicabilityChanged(
+                execution_id,
+                report.became_applicable,
+                report.became_inapplicable,
+                request_id,
+            )
+            self._record_observation(observation)
+        elif isinstance(report, ApplicabilityResynchronization):
+            observation = ApplicabilityResynchronized(
+                execution_id, report.applicable_arcs, request_id
+            )
+            self._record_observation(observation)
+        return None
 
     def _record_observation(self, observation: DriverObservation) -> None:
         for subscription in self._observation_subscriptions:

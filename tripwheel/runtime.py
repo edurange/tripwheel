@@ -3,6 +3,7 @@
 
 """Runtime state and operations for coordination plans."""
 
+import dataclasses
 import typing
 
 from tripwheel.effect import (
@@ -22,7 +23,7 @@ from tripwheel.util.proposition import LogicalContext, Proposition
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-21T02:22:01+00:00"
+__date__ = "2026-10-21T16:21:16+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -48,6 +49,21 @@ class TriggerBaselineInitializationError(RuntimeError, TripwheelBaseException):
         super().__init__(f"Cannot initialize edge triggers for {node_id}")
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class ApplicabilityDelta:
+    became_applicable: tuple[PlanArc, ...]
+    became_inapplicable: tuple[PlanArc, ...]
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class ApplicabilityResynchronization:
+    applicable_arcs: tuple[PlanArc, ...]
+
+
+class ApplicabilityTrackingError(RuntimeError, TripwheelBaseException):
+    """The applicability baseline could not be refreshed."""
+
+
 class PlanExecution[TVAL]:
     """Runtime state for one execution of a plan."""
 
@@ -56,12 +72,16 @@ class PlanExecution[TVAL]:
     _current_node_id: PlanNodeID
     _apply_effect: typing.Callable[[PlanEffect], None] | None
     _edge_trigger_satisfaction: list[bool | None]
+    _track_applicability: bool
+    _applicability_baseline: tuple[PlanArc, ...] | None
 
     def __init__(
         self,
         plan: Plan,
         logic: LogicalContext[TVAL] | None = None,
         apply_effect: typing.Callable[[PlanEffect], None] | None = None,
+        *,
+        track_applicability: bool = False,
     ) -> None:
         if logic is None:
             for arc in plan.arcs:
@@ -73,8 +93,12 @@ class PlanExecution[TVAL]:
         self._plan = plan
         self._logic = logic
         self._apply_effect = apply_effect
+        self._track_applicability = track_applicability
+        self._applicability_baseline = None
         self._enter_node(plan.initial)
         self._initialize_edge_triggers()
+        if track_applicability:
+            self._refresh_applicability()
 
     @property
     def current_node_id(self) -> PlanNodeID:
@@ -112,6 +136,44 @@ class PlanExecution[TVAL]:
     def is_terminal(self) -> bool:
         return self._current_node_id in self._plan.terminal_node_ids
 
+    def _invalidate_applicability(self) -> None:
+        if self._track_applicability:
+            self._applicability_baseline = None
+
+    def _refresh_applicability(
+        self,
+    ) -> ApplicabilityDelta | ApplicabilityResynchronization | None:
+        if not self._track_applicability:
+            return None
+        previous = self._applicability_baseline
+        try:
+            current = self._sample_applicability()
+        except Exception as error:
+            self._invalidate_applicability()
+            raise ApplicabilityTrackingError() from error
+        self._applicability_baseline = current
+        if previous is None:
+            return ApplicabilityResynchronization(current)
+        became_applicable = tuple(
+            arc for arc in current if arc not in previous
+        )
+        became_inapplicable = tuple(
+            arc for arc in previous if arc not in current
+        )
+        if not became_applicable and not became_inapplicable:
+            return None
+        return ApplicabilityDelta(became_applicable, became_inapplicable)
+
+    def _sample_applicability(self) -> tuple[PlanArc, ...]:
+        applicable = []
+        for arc in self._plan.arcs:
+            if arc.source != self._current_node_id:
+                continue
+            if arc.guard is not None and not self._satisfied(arc.guard):
+                continue
+            applicable.append(arc)
+        return tuple(applicable)
+
     def _apply_arc(self, arc: PlanArc) -> PlanArc:
         if (effect := arc.effect) is not None:
             if self._apply_effect is None:
@@ -125,6 +187,7 @@ class PlanExecution[TVAL]:
         try:
             self._initialize_edge_triggers()
         except Exception as error:
+            self._invalidate_applicability()
             raise TriggerBaselineInitializationError(
                 arc.destination, arc
             ) from error
