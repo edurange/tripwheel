@@ -30,7 +30,7 @@ from tripwheel.util.proposition import LogicalContext, Predicate, Valuation
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-21T17:38:39+00:00"
+__date__ = "2026-10-22T16:05:15+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -103,11 +103,10 @@ def test_coordinator_forwards_input_notifications() -> None:
 
     driver = coordinator.default_driver
     assert reference == (driver, execution_id)
-    assert coordinator.notify_inputs_changed(("unrelated",)).successes == ()
+    assert coordinator.notify_inputs_changed("unrelated").successes == ()
     assert driver.current_node_id(execution_id) == waiting_id
-    assert coordinator.notify_inputs_changed((proposition,)).successes == (
-        TransitionCompleted(reference, arc),
-    )
+    results = coordinator.notify_inputs_changed(proposition)
+    assert results.successes == (TransitionCompleted(reference, arc),)
     assert driver.current_node_id(execution_id) == ready_id
 
 
@@ -143,6 +142,52 @@ def test_coordinator_forwards_service_applicability_tracking() -> None:
     assert len(observations) == 3
     assert isinstance(observations[2], ApplicabilityChanged)
     assert observations[2].became_inapplicable == (start_arc,)
+
+
+def test_coordinator_forwards_variadic_inputs_across_drivers() -> None:
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    tuple_key = ("baz", "qux")
+    other_key = "quux"
+    initial_id = PlanNodeID("corge")
+    final_id = PlanNodeID("grault")
+    arc = PlanArc(
+        initial_id,
+        final_id,
+        PlanAction("waldo"),
+        trigger=PlanTrigger(proposition),
+    )
+    plan = Plan(
+        nodes=(PlanNode(initial_id), PlanNode(final_id)),
+        arcs=(arc,),
+        initial=initial_id,
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
+    execution_id = PlanExecutionID("fred")
+    first_driver = SerialDriver()
+    second_driver = SerialDriver()
+    coordinator = Coordinator(first_driver)
+    first_reference = coordinator.add_plan(
+        plan, context, execution_id=execution_id, input_keys=(tuple_key,)
+    )
+    second_reference = coordinator.add_plan(
+        plan,
+        context,
+        execution_id=execution_id,
+        driver=second_driver,
+        input_keys=(other_key,),
+    )
+
+    assert coordinator.notify_inputs_changed(*tuple_key).successes == ()
+    assert first_driver.current_node_id(execution_id) == initial_id
+    observed_results = coordinator.notify_inputs_changed(tuple_key, other_key)
+
+    assert observed_results.successes == (
+        TransitionCompleted(first_reference, arc),
+        TransitionCompleted(second_reference, arc),
+    )
+    assert first_driver.current_node_id(execution_id) == final_id
+    assert second_driver.current_node_id(execution_id) == final_id
 
 
 def test_coordinator_leaves_duplicate_rejection_to_driver() -> None:

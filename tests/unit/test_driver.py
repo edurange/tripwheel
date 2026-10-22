@@ -50,7 +50,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-21T17:21:03+00:00"
+__date__ = "2026-10-22T15:55:15+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -298,10 +298,10 @@ def test_compound_trigger_responds_to_independent_notifications() -> None:
     )
 
     foo_fact.value = True
-    assert driver.notify_inputs_changed((foo_proposition,)).successes == ()
+    assert driver.notify_inputs_changed(foo_proposition).successes == ()
     assert driver.current_node_id(execution_id) == initial_id
     baz_fact.value = True
-    assert driver.notify_inputs_changed((baz_proposition,)).successes == (
+    assert driver.notify_inputs_changed(baz_proposition).successes == (
         TransitionCompleted(execution_id, arc),
     )
     assert driver.current_node_id(execution_id) == final_id
@@ -475,12 +475,12 @@ def test_input_dependencies_apply_across_plan_states() -> None:
     )
 
     baz_fact.value = True
-    assert driver.notify_inputs_changed((baz_proposition,)).successes == ()
+    assert driver.notify_inputs_changed(baz_proposition).successes == ()
     foo_fact.value = True
-    first_results = driver.notify_inputs_changed((foo_proposition,))
+    first_results = driver.notify_inputs_changed(foo_proposition)
     first_transitions = first_results.successes
     assert first_transitions == (TransitionCompleted(execution_id, first_arc),)
-    second_results = driver.notify_inputs_changed((baz_proposition,))
+    second_results = driver.notify_inputs_changed(baz_proposition)
     second_transitions = second_results.successes
     assert second_transitions == (
         TransitionCompleted(execution_id, second_arc),
@@ -510,7 +510,7 @@ def test_input_notification_reports_applicability_changes() -> None:
     subscription = driver.subscribe_observations()
 
     fact.value = True
-    result = driver.notify_inputs_changed((proposition,))
+    result = driver.notify_inputs_changed(proposition)
     assert result.successes == result.failures == result.exceptions == ()
     observations = subscription.drain()
     assert len(observations) == 1
@@ -520,7 +520,7 @@ def test_input_notification_reports_applicability_changes() -> None:
     assert observations[0].became_inapplicable == ()
 
     fact.value = False
-    driver.notify_inputs_changed((proposition,))
+    driver.notify_inputs_changed(proposition)
     observations = subscription.drain()
     assert len(observations) == 1
     assert isinstance(observations[0], ApplicabilityChanged)
@@ -567,15 +567,13 @@ def test_notification_selects_input_dependents() -> None:
         input_keys=(baz_proposition,),
     )
 
-    assert driver.notify_inputs_changed(("unobserved",)).successes == ()
-    assert driver.notify_inputs_changed(()).successes == ()
-    assert driver.notify_inputs_changed((foo_proposition,)).successes == (
-        TransitionCompleted(first_id, first_arc),
-    )
+    assert driver.notify_inputs_changed("unobserved").successes == ()
+    assert driver.notify_inputs_changed().successes == ()
+    results = driver.notify_inputs_changed(foo_proposition, "unobserved")
+    assert results.successes == (TransitionCompleted(first_id, first_arc),)
     assert driver.current_node_id(second_id) == second_arc.source
-    assert driver.notify_inputs_changed((baz_proposition,)).successes == (
-        TransitionCompleted(second_id, second_arc),
-    )
+    results = driver.notify_inputs_changed(baz_proposition)
+    assert results.successes == (TransitionCompleted(second_id, second_arc),)
 
 
 def test_poll_advances_one_arc_per_execution() -> None:

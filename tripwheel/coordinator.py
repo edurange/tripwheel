@@ -21,7 +21,7 @@ from tripwheel.util.proposition import LogicalContext
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-21T17:20:08+00:00"
+__date__ = "2026-10-22T15:45:02+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -107,13 +107,22 @@ class Coordinator:
         return self._poll_drivers(None, raise_on_exception=raise_on_exception)
 
     def notify_inputs_changed(
-        self,
-        changed_inputs: collections.abc.Iterable[InputKey],
-        *,
-        raise_on_exception: bool = True,
+        self, *changed_inputs: InputKey, raise_on_exception: bool = True
     ) -> CoordinationResult[CoordinatorKey]:
-        keys = tuple(changed_inputs)
-        return self._poll_drivers(keys, raise_on_exception=raise_on_exception)
+        result = self._poll_drivers(
+            changed_inputs, raise_on_exception=raise_on_exception
+        )
+        return result
+
+    def references(self) -> tuple[CoordinatorKey, ...]:
+        return tuple(self._registrations)
+
+    def services(self) -> tuple[Service, ...]:
+        services = []
+        for service in self._registrations.values():
+            if service is not None:
+                services.append(service)
+        return tuple(services)
 
     def _poll_drivers(
         self,
@@ -132,7 +141,7 @@ class Coordinator:
                 driver_result = driver.poll_triggers(raise_on_exception=False)
             else:
                 driver_result = driver.notify_inputs_changed(
-                    keys, raise_on_exception=False
+                    *keys, raise_on_exception=False
                 )
             for exception in driver_result.exceptions:
                 exceptions.append(
@@ -156,13 +165,3 @@ class Coordinator:
         if raise_on_exception:
             result.raise_for_exceptions()
         return result
-
-    def references(self) -> tuple[CoordinatorKey, ...]:
-        return tuple(self._registrations)
-
-    def services(self) -> tuple[Service, ...]:
-        services = []
-        for service in self._registrations.values():
-            if service is not None:
-                services.append(service)
-        return tuple(services)

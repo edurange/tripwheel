@@ -55,7 +55,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-21T19:39:27+00:00"
+__date__ = "2026-10-22T16:14:51+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -877,7 +877,7 @@ def demo_serial_driver_notifies_subscribed_execution() -> None:
 
     foo_bar_fact.value = True
     baz_qux_fact.value = True
-    driver.notify_inputs_changed((foo_bar_proposition,))
+    driver.notify_inputs_changed(foo_bar_proposition)
     observed_first_node_id = driver.current_node_id(first_execution_id)
     observed_second_node_id = driver.current_node_id(second_execution_id)
 
@@ -937,7 +937,7 @@ def demo_serial_driver_reports_guarded_arc_becoming_applicable() -> None:
     expected_newly_applicable_arcs = (arc,)
 
     fact.value = True
-    driver.notify_inputs_changed((proposition,))
+    driver.notify_inputs_changed(proposition)
     observed_change = subscription.drain()[0]
     observed_newly_applicable_arcs = observed_change.became_applicable
 

@@ -22,7 +22,7 @@ from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-21T17:14:12+00:00"
+__date__ = "2026-10-22T15:44:03+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -315,13 +315,10 @@ class SerialDriver:
         return result
 
     def notify_inputs_changed(
-        self,
-        changed_inputs: collections.abc.Iterable[InputKey],
-        *,
-        raise_on_exception: bool = True,
+        self, *changed_inputs: InputKey, raise_on_exception: bool = True
     ) -> CoordinationResult[PlanExecutionID]:
         result = self._poll_triggered_executions(
-            tuple(changed_inputs), raise_on_exception=raise_on_exception
+            changed_inputs, raise_on_exception=raise_on_exception
         )
         return result
 

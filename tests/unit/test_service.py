@@ -36,7 +36,7 @@ from tripwheel.util.proposition import LogicalContext, Predicate, Valuation
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-21T17:36:32+00:00"
+__date__ = "2026-10-22T16:12:47+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -217,9 +217,9 @@ def test_service_forwards_input_keys_to_driver() -> None:
         input_keys=(proposition,),
     )
 
-    assert driver.notify_inputs_changed(("unrelated",)).successes == ()
+    assert driver.notify_inputs_changed("unrelated").successes == ()
     assert service.current_node_id() == initial_id
-    assert driver.notify_inputs_changed((proposition,)).successes == (
+    assert driver.notify_inputs_changed(proposition).successes == (
         TransitionCompleted(execution_id, arc),
     )
     assert service.current_node_id() == final_id
