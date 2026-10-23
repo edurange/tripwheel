@@ -5,6 +5,9 @@
 
 import collections.abc
 import dataclasses
+import enum
+import math
+import time
 import typing
 
 from tripwheel.effect import PlanEffect
@@ -22,7 +25,7 @@ from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-22T15:44:03+00:00"
+__date__ = "2026-10-23T16:57:38+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -49,6 +52,10 @@ class PlanExecutionNotFoundError(TripwheelBaseException):
 
 class DriverOperationInProgressError(TripwheelBaseException):
     """An operation was requested while the driver was already operating."""
+
+
+class AdvancementConfigurationError(ValueError, TripwheelBaseException):
+    """Advancement must have a guaranteed finite transition bound."""
 
 
 class ExecutionOperationError[IDTYPE](RuntimeError, TripwheelBaseException):
@@ -134,6 +141,20 @@ class CoordinationResult[IDTYPE]:
             raise CoordinationExceptionsError(self)
 
 
+class AdvancementStopCondition(enum.Enum):
+    QUIESCENT = enum.auto()
+    REVISITED_NODE = enum.auto()
+    STOP_NODE = enum.auto()
+    TIMEOUT = enum.auto()
+    TRANSITION_LIMIT = enum.auto()
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class AdvancementResult[IDTYPE]:
+    coordination: CoordinationResult[IDTYPE]
+    stopping_conditions: frozenset[AdvancementStopCondition]
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class ApplicabilityChanged[IDTYPE]:
     execution_id: IDTYPE
@@ -176,13 +197,17 @@ class ObservationSubscription:
 class SerialDriver:
     """Construct and advance plan executions for a single caller."""
 
+    _clock: collections.abc.Callable[[], float]
     _executions: dict[PlanExecutionID, PlanExecution[typing.Any]]
     _input_dependents: dict[InputKey, set[PlanExecutionID]]
     _operation_in_progress: bool
     _observation_subscriptions: set[ObservationSubscription]
     _next_request_id: int
 
-    def __init__(self) -> None:
+    def __init__(
+        self, *, clock: collections.abc.Callable[[], float] = time.monotonic
+    ) -> None:
+        self._clock = clock
         self._executions = {}
         self._input_dependents = {}
         self._operation_in_progress = False
@@ -306,6 +331,76 @@ class SerialDriver:
             self._leave_operation()
         return result
 
+    def advance(
+        self,
+        execution_id: PlanExecutionID,
+        *,
+        max_transitions: int | None = None,
+        stop_nodes: collections.abc.Iterable[PlanNodeID] = (),
+        stop_on_revisit: bool = True,
+        stop_if_initial: bool = True,
+        timeout: float | None = None,
+        raise_on_exception: bool = True,
+    ) -> AdvancementResult[PlanExecutionID]:
+        if max_transitions is not None and max_transitions < 1:
+            raise AdvancementConfigurationError(max_transitions)
+        if not stop_on_revisit and max_transitions is None:
+            raise AdvancementConfigurationError("No finite transition bound")
+        if timeout is not None and (
+            not math.isfinite(timeout) or timeout <= 0
+        ):
+            raise AdvancementConfigurationError(timeout)
+
+        self._enter_operation()
+        try:
+            execution = self._execution(execution_id)
+            selected_nodes = set(stop_nodes)
+            visited = {execution.current_node_id}
+            stops = set()
+            successes = []
+            exceptions = []
+            deadline = None
+            if timeout is not None:
+                deadline = self._clock() + timeout
+            if stop_if_initial and execution.current_node_id in selected_nodes:
+                stops.add(AdvancementStopCondition.STOP_NODE)
+            while not stops:
+                if deadline is not None and self._clock() >= deadline:
+                    stops.add(AdvancementStopCondition.TIMEOUT)
+                    break
+                step = self._evaluate_triggered_execution(
+                    execution_id, execution
+                )
+                successes.extend(step.successes)
+                exceptions.extend(step.exceptions)
+                if step.successes:
+                    node_id = execution.current_node_id
+                    if node_id in selected_nodes:
+                        stops.add(AdvancementStopCondition.STOP_NODE)
+                    if stop_on_revisit and node_id in visited:
+                        stops.add(AdvancementStopCondition.REVISITED_NODE)
+                    if (
+                        max_transitions is not None
+                        and len(successes) >= max_transitions
+                    ):
+                        stops.add(AdvancementStopCondition.TRANSITION_LIMIT)
+                    visited.add(node_id)
+                elif not step.exceptions:
+                    stops.add(AdvancementStopCondition.QUIESCENT)
+                if deadline is not None and self._clock() >= deadline:
+                    stops.add(AdvancementStopCondition.TIMEOUT)
+                if step.exceptions:
+                    break
+        finally:
+            self._leave_operation()
+        coordination = CoordinationResult(
+            successes=tuple(successes), exceptions=tuple(exceptions)
+        )
+        result = AdvancementResult(coordination, frozenset(stops))
+        if raise_on_exception:
+            coordination.raise_for_exceptions()
+        return result
+
     def poll_triggers(
         self, *, raise_on_exception: bool = True
     ) -> CoordinationResult[PlanExecutionID]:
@@ -342,30 +437,11 @@ class SerialDriver:
             for execution_id, execution in self._executions.items():
                 if affected is not None and execution_id not in affected:
                     continue
-                try:
-                    arc = execution.apply_triggered_action()
-                except TriggerBaselineInitializationError as error:
-                    success = TransitionCompleted(execution_id, error.arc)
-                    successes.append(success)
-                    self._record_observation(success)
-                    exception = ExecutionOperationError(execution_id, error)
-                    exceptions.append(exception)
-                    self._record_observation(exception)
-                    continue
-                except Exception as error:
-                    exception = ExecutionOperationError(execution_id, error)
-                    exceptions.append(exception)
-                    self._record_observation(exception)
-                    continue
-                if arc is not None:
-                    success = TransitionCompleted(execution_id, arc)
-                    successes.append(success)
-                    self._record_observation(success)
-                tracking_exception = self._refresh_execution_applicability(
+                step = self._evaluate_triggered_execution(
                     execution_id, execution
                 )
-                if tracking_exception is not None:
-                    exceptions.append(tracking_exception)
+                successes.extend(step.successes)
+                exceptions.extend(step.exceptions)
         finally:
             self._leave_operation()
         result = CoordinationResult(
@@ -373,6 +449,42 @@ class SerialDriver:
         )
         if raise_on_exception:
             result.raise_for_exceptions()
+        return result
+
+    def _evaluate_triggered_execution(
+        self,
+        execution_id: PlanExecutionID,
+        execution: PlanExecution[typing.Any],
+    ) -> CoordinationResult[PlanExecutionID]:
+        try:
+            arc = execution.apply_triggered_action()
+        except TriggerBaselineInitializationError as error:
+            success = TransitionCompleted(execution_id, error.arc)
+            exception = ExecutionOperationError(execution_id, error)
+            self._record_observation(success)
+            self._record_observation(exception)
+            result = CoordinationResult(
+                successes=(success,), exceptions=(exception,)
+            )
+        except Exception as error:
+            exception = ExecutionOperationError(execution_id, error)
+            self._record_observation(exception)
+            result = CoordinationResult(exceptions=(exception,))
+        else:
+            successes = ()
+            if arc is not None:
+                success = TransitionCompleted(execution_id, arc)
+                self._record_observation(success)
+                successes = (success,)
+            tracking_exception = self._refresh_execution_applicability(
+                execution_id, execution
+            )
+            exceptions = ()
+            if tracking_exception is not None:
+                exceptions = (tracking_exception,)
+            result = CoordinationResult(
+                successes=successes, exceptions=exceptions
+            )
         return result
 
     def _refresh_execution_applicability(

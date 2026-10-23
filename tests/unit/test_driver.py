@@ -9,6 +9,8 @@ from tripwheel.driver import (
     ActionInapplicable,
     ActionRequestID,
     ActionRequested,
+    AdvancementConfigurationError,
+    AdvancementStopCondition,
     ApplicabilityChanged,
     ApplicabilityResynchronized,
     DriverOperationInProgressError,
@@ -50,7 +52,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-22T15:55:15+00:00"
+__date__ = "2026-10-23T17:09:08+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -73,6 +75,14 @@ class _IntermittentValue:
         if not self.available:
             raise OSError("source unavailable")
         return self.value
+
+
+class _MonotonicReadings:
+    def __init__(self, *readings: float) -> None:
+        self._readings = iter(readings)
+
+    def monotonic(self) -> float:
+        return next(self._readings)
 
 
 class _ReentrantEffect:
@@ -203,6 +213,278 @@ def test_action_result_reports_commit_and_baseline_error() -> None:
         ActionRequested(execution_id, enter_arc.action, ActionRequestID(0)),
         success,
         exception,
+    )
+
+
+def test_advance_composes_stopping_conditions() -> None:
+    first_id = PlanNodeID("foo")
+    second_id = PlanNodeID("bar")
+    trigger = PlanTrigger(ConstantProposition(True))
+    first_arc = PlanArc(
+        first_id, second_id, PlanAction("baz"), trigger=trigger
+    )
+    second_arc = PlanArc(
+        second_id, first_id, PlanAction("qux"), trigger=trigger
+    )
+    plan = Plan(
+        nodes=(PlanNode(first_id), PlanNode(second_id)),
+        arcs=(first_arc, second_arc),
+        initial=first_id,
+    )
+    execution_id = PlanExecutionID("quux")
+    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+    driver = SerialDriver()
+    driver.create_execution(execution_id, plan, context)
+    subscription = driver.subscribe_observations()
+
+    result = driver.advance(
+        execution_id,
+        stop_nodes=(first_id,),
+        stop_if_initial=False,
+        max_transitions=2,
+    )
+
+    expected_transitions = (
+        TransitionCompleted(execution_id, first_arc),
+        TransitionCompleted(execution_id, second_arc),
+    )
+    assert result.coordination.successes == expected_transitions
+    assert result.stopping_conditions == frozenset(
+        {
+            AdvancementStopCondition.STOP_NODE,
+            AdvancementStopCondition.REVISITED_NODE,
+            AdvancementStopCondition.TRANSITION_LIMIT,
+        }
+    )
+    assert driver.current_node_id(execution_id) == first_id
+    assert subscription.drain() == expected_transitions
+
+
+def test_advance_honors_initial_stop_node() -> None:
+    initial_id = PlanNodeID("foo")
+    destination_id = PlanNodeID("bar")
+    arc = PlanArc(
+        initial_id,
+        destination_id,
+        PlanAction("baz"),
+        trigger=PlanTrigger(ConstantProposition(True)),
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+    execution_id = PlanExecutionID("qux")
+    driver = SerialDriver()
+    driver.create_execution(execution_id, _two_node_plan(arc), context)
+
+    result = driver.advance(execution_id, stop_nodes=(initial_id,))
+
+    assert result.coordination.successes == ()
+    assert result.stopping_conditions == frozenset(
+        {AdvancementStopCondition.STOP_NODE}
+    )
+    assert driver.current_node_id(execution_id) == initial_id
+    observed = driver.advance(execution_id)
+    assert observed.coordination.successes == (
+        TransitionCompleted(execution_id, arc),
+    )
+    assert observed.stopping_conditions == frozenset(
+        {AdvancementStopCondition.QUIESCENT}
+    )
+
+
+def test_advance_preserves_committed_transitions_after_error() -> None:
+    trigger = PlanTrigger(ConstantProposition(True))
+    plan, arc, context = _plan_with_unavailable_destination_baseline(trigger)
+    execution_id = PlanExecutionID("foo")
+    driver = SerialDriver()
+    driver.create_execution(execution_id, plan, context)
+    subscription = driver.subscribe_observations()
+
+    observed = driver.advance(execution_id, raise_on_exception=False)
+
+    success = TransitionCompleted(execution_id, arc)
+    assert observed.coordination.successes == (success,)
+    assert len(observed.coordination.exceptions) == 1
+    exception = observed.coordination.exceptions[0]
+    assert isinstance(exception.error, TriggerBaselineInitializationError)
+    assert observed.stopping_conditions == frozenset()
+    assert driver.current_node_id(execution_id) == arc.destination
+    assert subscription.drain() == (success, exception)
+
+
+def test_advance_rejects_reentrant_progression() -> None:
+    initial_id = PlanNodeID("foo")
+    destination_id = PlanNodeID("bar")
+    arc = PlanArc(
+        initial_id,
+        destination_id,
+        PlanAction("baz"),
+        trigger=PlanTrigger(ConstantProposition(True)),
+        effect=_StubEffect(),
+    )
+    execution_id = PlanExecutionID("qux")
+    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+    driver = SerialDriver()
+    reentrant_effect = _ReentrantEffect(driver)
+    driver.create_execution(
+        execution_id,
+        _two_node_plan(arc),
+        context,
+        apply_effect=reentrant_effect.apply,
+    )
+
+    result = driver.advance(execution_id, raise_on_exception=False)
+
+    assert result.coordination.successes == ()
+    assert len(result.coordination.exceptions) == 1
+    exception = result.coordination.exceptions[0]
+    assert isinstance(exception.error, PlanEffectApplicationError)
+    assert isinstance(
+        exception.error.__cause__, DriverOperationInProgressError
+    )
+    assert driver.current_node_id(execution_id) == initial_id
+
+
+def test_advance_requires_finite_bound() -> None:
+    driver = SerialDriver()
+    execution_id = PlanExecutionID("foo")
+    with pytest.raises(AdvancementConfigurationError):
+        driver.advance(execution_id, stop_on_revisit=False)
+    with pytest.raises(AdvancementConfigurationError):
+        driver.advance(execution_id, max_transitions=0)
+    with pytest.raises(AdvancementConfigurationError):
+        driver.advance(execution_id, timeout=0)
+    with pytest.raises(AdvancementConfigurationError):
+        driver.advance(execution_id, timeout=float("inf"))
+    with pytest.raises(AdvancementConfigurationError):
+        driver.advance(execution_id, timeout=float("nan"))
+
+
+def test_advance_stops_after_transition_budget() -> None:
+    initial_id = PlanNodeID("foo")
+    second_id = PlanNodeID("bar")
+    trigger = PlanTrigger(ConstantProposition(True))
+    first_arc = PlanArc(
+        initial_id, second_id, PlanAction("baz"), trigger=trigger
+    )
+    second_arc = PlanArc(
+        second_id, initial_id, PlanAction("qux"), trigger=trigger
+    )
+    plan = Plan(
+        nodes=(PlanNode(initial_id), PlanNode(second_id)),
+        arcs=(first_arc, second_arc),
+        initial=initial_id,
+    )
+    execution_id = PlanExecutionID("quux")
+    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+    driver = SerialDriver()
+    driver.create_execution(execution_id, plan, context)
+
+    observed = driver.advance(
+        execution_id, max_transitions=3, stop_on_revisit=False
+    )
+
+    assert observed.coordination.successes == (
+        TransitionCompleted(execution_id, first_arc),
+        TransitionCompleted(execution_id, second_arc),
+        TransitionCompleted(execution_id, first_arc),
+    )
+    assert observed.stopping_conditions == frozenset(
+        {AdvancementStopCondition.TRANSITION_LIMIT}
+    )
+    assert driver.current_node_id(execution_id) == second_id
+
+
+def test_advance_timeout_before_first_transition() -> None:
+    initial_id = PlanNodeID("foo")
+    destination_id = PlanNodeID("bar")
+    arc = PlanArc(
+        initial_id,
+        destination_id,
+        PlanAction("baz"),
+        trigger=PlanTrigger(ConstantProposition(True)),
+    )
+    execution_id = PlanExecutionID("qux")
+    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+    clock = _MonotonicReadings(0.0, 1.0)
+    driver = SerialDriver(clock=clock.monotonic)
+    driver.create_execution(execution_id, _two_node_plan(arc), context)
+
+    result = driver.advance(execution_id, timeout=0.5)
+
+    assert result.coordination.successes == ()
+    assert result.stopping_conditions == frozenset(
+        {AdvancementStopCondition.TIMEOUT}
+    )
+    assert driver.current_node_id(execution_id) == initial_id
+
+
+def test_advance_timeout_coincides_with_other_stops() -> None:
+    node_id = PlanNodeID("foo")
+    arc = PlanArc(
+        node_id,
+        node_id,
+        PlanAction("bar"),
+        trigger=PlanTrigger(ConstantProposition(True)),
+    )
+    plan = Plan(nodes=(PlanNode(node_id),), arcs=(arc,), initial=node_id)
+    execution_id = PlanExecutionID("baz")
+    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+    clock = _MonotonicReadings(0.0, 0.1, 1.0)
+    driver = SerialDriver(clock=clock.monotonic)
+    driver.create_execution(execution_id, plan, context)
+
+    result = driver.advance(
+        execution_id,
+        max_transitions=1,
+        stop_nodes=(node_id,),
+        stop_if_initial=False,
+        timeout=0.5,
+    )
+
+    assert result.coordination.successes == (
+        TransitionCompleted(execution_id, arc),
+    )
+    assert result.stopping_conditions == frozenset(
+        {
+            AdvancementStopCondition.STOP_NODE,
+            AdvancementStopCondition.REVISITED_NODE,
+            AdvancementStopCondition.TRANSITION_LIMIT,
+            AdvancementStopCondition.TIMEOUT,
+        }
+    )
+
+
+def test_advance_tracks_applicability_without_transition() -> None:
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    fact = _MutableValue(False)
+    initial_id = PlanNodeID("baz")
+    destination_id = PlanNodeID("qux")
+    arc = PlanArc(
+        initial_id,
+        destination_id,
+        PlanAction("quux"),
+        trigger=PlanTrigger(ConstantProposition(False)),
+        guard=proposition,
+    )
+    execution_id = PlanExecutionID("corge")
+    driver = SerialDriver()
+    driver.create_execution(
+        execution_id,
+        _two_node_plan(arc),
+        _context_from_fact(proposition, fact),
+        track_applicability=True,
+    )
+    subscription = driver.subscribe_observations()
+    fact.value = True
+
+    result = driver.advance(execution_id)
+
+    assert result.coordination.successes == ()
+    assert result.stopping_conditions == frozenset(
+        {AdvancementStopCondition.QUIESCENT}
+    )
+    assert subscription.drain() == (
+        ApplicabilityChanged(execution_id, (arc,), ()),
     )
 
 

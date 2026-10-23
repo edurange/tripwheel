@@ -7,7 +7,11 @@ import sys
 import time
 
 from tripwheel.coordinator import Coordinator
-from tripwheel.driver import PlanExecutionID, SerialDriver
+from tripwheel.driver import (
+    AdvancementStopCondition,
+    PlanExecutionID,
+    SerialDriver,
+)
 from tripwheel.plan import (
     Plan,
     PlanAction,
@@ -55,7 +59,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-22T16:14:51+00:00"
+__date__ = "2026-10-23T17:42:38+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -700,6 +704,65 @@ def demo_realization_registry_preserves_execution_identity_on_lookup() -> None:
     print()
 
 
+def demo_serial_driver_advances_to_selected_node() -> None:
+    print("Demo: SerialDriver advances through two arcs to a selected node")
+    initial_node_id = PlanNodeID("foo")
+    intermediate_node_id = PlanNodeID("bar")
+    canonical_stop_node_id = PlanNodeID("baz")
+    final_node_id = PlanNodeID("qux")
+    trigger = PlanTrigger(ConstantProposition(True), TriggerMode.LEVEL)
+    first_arc = PlanArc(
+        initial_node_id,
+        intermediate_node_id,
+        PlanAction("quux"),
+        trigger=trigger,
+    )
+    second_arc = PlanArc(
+        intermediate_node_id,
+        canonical_stop_node_id,
+        PlanAction("corge"),
+        trigger=trigger,
+    )
+    third_arc = PlanArc(
+        canonical_stop_node_id,
+        final_node_id,
+        PlanAction("grault"),
+        trigger=trigger,
+    )
+    plan = Plan(
+        nodes=(
+            PlanNode(initial_node_id),
+            PlanNode(intermediate_node_id),
+            PlanNode(canonical_stop_node_id),
+            PlanNode(final_node_id),
+        ),
+        arcs=(first_arc, second_arc, third_arc),
+        initial=initial_node_id,
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+    execution_id = PlanExecutionID("garply")
+    driver = SerialDriver()
+    driver.create_execution(execution_id, plan, context)
+
+    driver.advance(execution_id, stop_nodes=(canonical_stop_node_id,))
+    observed_node_id = driver.current_node_id(execution_id)
+
+    print(f"{canonical_stop_node_id=}")
+    print(f"{observed_node_id=}")
+    success = observed_node_id == canonical_stop_node_id
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_node_id " + eq_string + " canonical_stop_node_id")
+
+    print(f"({type(driver).__name__}): ", end="")
+    if success:
+        print("Advancement returned at the requested node")
+    else:
+        print("Advancement did not stop at the requested node")
+    print()
+
+
 def demo_serial_driver_advances_two_plans_after_shared_fact_changes() -> None:
     print("Demo: SerialDriver advances two plans after a shared fact changes")
     predicate = Predicate("Foo")
@@ -1059,6 +1122,53 @@ def demo_serial_driver_resynchronizes_after_guard_read_failure() -> None:
     print()
 
 
+def demo_serial_driver_stops_after_revisiting_node() -> None:
+    print("Demo: SerialDriver bounds cyclic advancement by revisiting a node")
+    initial_node_id = PlanNodeID("foo")
+    second_node_id = PlanNodeID("bar")
+    trigger = PlanTrigger(ConstantProposition(True), TriggerMode.LEVEL)
+    forward_arc = PlanArc(
+        initial_node_id, second_node_id, PlanAction("baz"), trigger=trigger
+    )
+    reverse_arc = PlanArc(
+        second_node_id, initial_node_id, PlanAction("qux"), trigger=trigger
+    )
+    plan = Plan(
+        nodes=(PlanNode(initial_node_id), PlanNode(second_node_id)),
+        arcs=(forward_arc, reverse_arc),
+        initial=initial_node_id,
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+    execution_id = PlanExecutionID("quux")
+    driver = SerialDriver()
+    driver.create_execution(execution_id, plan, context)
+    expected_stopping_conditions = frozenset(
+        {AdvancementStopCondition.REVISITED_NODE}
+    )
+
+    result = driver.advance(execution_id)
+    observed_stopping_conditions = result.stopping_conditions
+
+    print(f"{expected_stopping_conditions=}")
+    print(f"{observed_stopping_conditions=}")
+    success = observed_stopping_conditions == expected_stopping_conditions
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print(
+        "observed_stopping_conditions "
+        + eq_string
+        + " expected_stopping_conditions"
+    )
+
+    print(f"({type(driver).__name__}): ", end="")
+    if success:
+        print("Cyclic advancement returned after revisiting a node")
+    else:
+        print("Cyclic advancement did not report the revisit bound")
+    print()
+
+
 def demo_service_advances_on_exposed_control() -> None:
     print("Demo: Service advances on an exposed control")
     stopped_id = PlanNodeID("stopped")
@@ -1212,12 +1322,14 @@ if __name__ == "__main__":
     demo_process_execution_reports_child_exit_status()
     demo_process_return_code_source_polls_registered_execution()
     demo_realization_registry_preserves_execution_identity_on_lookup()
+    demo_serial_driver_advances_to_selected_node()
     demo_serial_driver_advances_two_plans_after_shared_fact_changes()
     demo_serial_driver_correlates_action_observations()
     demo_serial_driver_notifies_subscribed_execution()
     demo_serial_driver_reports_guarded_arc_becoming_applicable()
     demo_serial_driver_reports_inapplicable_action()
     demo_serial_driver_resynchronizes_after_guard_read_failure()
+    demo_serial_driver_stops_after_revisiting_node()
     demo_service_advances_on_exposed_control()
     demo_service_reports_applicable_controls_after_action()
     demo_service_reports_overlapping_state_labels()
