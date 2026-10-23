@@ -30,7 +30,7 @@ from tripwheel.util.proposition import LogicalContext, Predicate, Valuation
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-22T16:05:15+00:00"
+__date__ = "2026-10-23T01:12:34+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -419,6 +419,36 @@ def test_coordinator_registers_same_execution_id_on_distinct_drivers() -> None:
         default_driver.current_node_id(execution_id) == start_arc.destination
     )
     assert other_driver.current_node_id(execution_id) == start_arc.source
+
+
+def test_coordinator_registration_snapshot() -> None:
+    plan, _start_arc = _two_node_plan()
+    definition = ServiceDefinition(ServiceID("worker"), plan)
+    execution_id = PlanExecutionID("instance")
+    first_driver = SerialDriver()
+    second_driver = SerialDriver()
+    coordinator = Coordinator(first_driver)
+    plan_reference = coordinator.add_plan(
+        plan, execution_id=PlanExecutionID("plain")
+    )
+    first_service = coordinator.add_service(
+        definition, execution_id=execution_id
+    )
+    second_service = coordinator.add_service(
+        definition, execution_id=execution_id, driver=second_driver
+    )
+    registrations = coordinator.registrations()
+
+    assert dict(registrations) == {
+        plan_reference: None,
+        (first_driver, execution_id): first_service,
+        (second_driver, execution_id): second_service,
+    }
+    later_reference = coordinator.add_plan(
+        plan, execution_id=PlanExecutionID("later")
+    )
+    assert later_reference not in registrations
+    assert coordinator.registrations()[later_reference] is None
 
 
 def test_coordinator_returns_partial_success_with_exceptions() -> None:

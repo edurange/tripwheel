@@ -17,11 +17,12 @@ from tripwheel.driver import (
 from tripwheel.effect import PlanEffect
 from tripwheel.plan import Plan
 from tripwheel.service import Service, ServiceDefinition
+from tripwheel.util.immutable_mapping import ImmutableMapping
 from tripwheel.util.proposition import LogicalContext
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-22T15:45:02+00:00"
+__date__ = "2026-10-23T01:02:43+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -116,6 +117,11 @@ class Coordinator:
 
     def references(self) -> tuple[CoordinatorKey, ...]:
         return tuple(self._registrations)
+
+    def registrations(
+        self,
+    ) -> collections.abc.Mapping[CoordinatorKey, Service | None]:
+        return ImmutableMapping(self._registrations)
 
     def services(self) -> tuple[Service, ...]:
         services = []
