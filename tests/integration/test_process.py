@@ -5,6 +5,7 @@
 
 import dataclasses
 import pathlib
+import signal
 import sys
 
 import pytest
@@ -42,8 +43,10 @@ from tripwheel.realization import (
     RealizationRegistry,
 )
 from tripwheel.runtime import PlanExecution
+from tripwheel.service import Service, ServiceDefinition, ServiceID
 from tripwheel.util.logic import BOOLEAN_LOGIC
 from tripwheel.util.proposition import (
+    AtomicProposition,
     FluentInterpretation,
     LogicalContext,
     Predicate,
@@ -51,7 +54,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-20T01:25:23+00:00"
+__date__ = "2026-10-23T00:12:39+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -74,6 +77,7 @@ class _NonzeroProcessExitSource:
 
 
 class _ProcessExecutionRejectingWait(ProcessExecution):
+
     def __init__(self) -> None:
         self.termination_requested = False
 
@@ -88,6 +92,7 @@ class _ProcessExecutionRejectingWait(ProcessExecution):
 
 
 class _RejectingRegistry(RealizationRegistry):
+
     def __init__(self) -> None:
         super().__init__()
         self.attempted_execution: Execution | None = None
@@ -99,8 +104,79 @@ class _RejectingRegistry(RealizationRegistry):
         raise RealizationAlreadyBoundError(realization_id)
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class _ShutdownOutcomeSource:
+    source: ProcessReturnCodeSource
+    acceptable_code: int
+
+    def is_acceptable(self) -> bool:
+        return self.source.poll_return_code() == self.acceptable_code
+
+    def is_unacceptable(self) -> bool:
+        return_code = self.source.poll_return_code()
+        return return_code is not None and return_code != self.acceptable_code
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _ShutdownPlan:
+    definition: ServiceDefinition
+    stopped_arc: PlanArc
+    failed_arc: PlanArc
+
+
 class _UnsupportedProcessOperation(ExecutionAtom):
     pass
+
+
+def _shutdown_plan(
+    command: tuple[str, ...],
+    realization_id: RealizationID,
+    acceptable_proposition: AtomicProposition,
+    unacceptable_proposition: AtomicProposition,
+) -> _ShutdownPlan:
+    waiting_id = PlanNodeID("waiting")
+    running_id = PlanNodeID("running")
+    stopping_id = PlanNodeID("stopping")
+    stopped_id = PlanNodeID("stopped")
+    failed_id = PlanNodeID("failed")
+    start_action = PlanAction("start")
+    anticipate_action = PlanAction("anticipate-shutdown")
+    start_arc = PlanArc(
+        waiting_id,
+        running_id,
+        start_action,
+        effect=AcquireRealization(
+            realization_id, ProcessExecutionAtom(command)
+        ),
+    )
+    anticipate_arc = PlanArc(running_id, stopping_id, anticipate_action)
+    stopped_arc = PlanArc(
+        stopping_id,
+        stopped_id,
+        PlanAction("complete-shutdown"),
+        trigger=PlanTrigger(acceptable_proposition),
+    )
+    failed_arc = PlanArc(
+        stopping_id,
+        failed_id,
+        PlanAction("fail-shutdown"),
+        trigger=PlanTrigger(unacceptable_proposition),
+    )
+    plan = Plan(
+        nodes=(
+            PlanNode(waiting_id),
+            PlanNode(running_id),
+            PlanNode(stopping_id),
+            PlanNode(stopped_id),
+            PlanNode(failed_id),
+        ),
+        arcs=(start_arc, anticipate_arc, stopped_arc, failed_arc),
+        initial=waiting_id,
+    )
+    definition = ServiceDefinition(
+        ServiceID("service"), plan, controls=(start_action, anticipate_action)
+    )
+    return _ShutdownPlan(definition, stopped_arc, failed_arc)
 
 
 def test_driver_can_continue_after_requesting_process_termination() -> None:
@@ -761,6 +837,154 @@ def test_release_realization_effect_advances_plan() -> None:
     assert execution.apply_action(arc.action) == arc
     assert execution.current_node_id == destination_node_id
     assert registry.lookup(realization_id) is None
+
+
+def test_service_accepts_expected_shutdown_exit() -> None:
+    command = (
+        PYTHON_EXECUTABLE_PATH,
+        "-c",
+        "import threading; threading.Event().wait()",
+    )
+    realization_id = RealizationID("child")
+    acceptable_predicate = Predicate("AcceptableShutdownExit")
+    unacceptable_predicate = Predicate("UnacceptableShutdownExit")
+    acceptable_proposition = acceptable_predicate(realization_id)
+    unacceptable_proposition = unacceptable_predicate(realization_id)
+    shutdown_plan = _shutdown_plan(
+        command,
+        realization_id,
+        acceptable_proposition,
+        unacceptable_proposition,
+    )
+    registry = RealizationRegistry()
+    handler = ProcessEffectHandler(registry)
+    source = _ShutdownOutcomeSource(
+        ProcessReturnCodeSource(registry, realization_id), -signal.SIGTERM
+    )
+    interpretation = FluentInterpretation(
+        {
+            acceptable_proposition: source.is_acceptable,
+            unacceptable_proposition: source.is_unacceptable,
+        }
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    execution_id = PlanExecutionID("service")
+    driver = SerialDriver()
+    service = Service(
+        shutdown_plan.definition,
+        driver,
+        execution_id,
+        context,
+        apply_effect=handler.apply,
+        input_keys=(acceptable_proposition, unacceptable_proposition),
+    )
+
+    try:
+        assert service.request_control(PlanAction("start")) is not None
+        managed = registry.lookup(realization_id)
+        assert isinstance(managed, ProcessExecution)
+        assert managed.is_running()
+        assert service.current_node_id() == PlanNodeID("running")
+        applied_arc = service.request_control(
+            PlanAction("anticipate-shutdown")
+        )
+        assert applied_arc is not None
+        assert service.current_node_id() == PlanNodeID("stopping")
+        observed_results = driver.notify_inputs_changed(
+            acceptable_proposition, unacceptable_proposition
+        )
+        assert observed_results.successes == ()
+
+        managed.terminate()
+        assert managed.wait(timeout=5) == -signal.SIGTERM
+        observed_results = driver.notify_inputs_changed(
+            acceptable_proposition, unacceptable_proposition
+        )
+        assert observed_results.successes == (
+            TransitionCompleted(execution_id, shutdown_plan.stopped_arc),
+        )
+        assert service.current_node_id() == PlanNodeID("stopped")
+    finally:
+        managed = registry.lookup(realization_id)
+        if isinstance(managed, ProcessExecution):
+            if managed.is_running():
+                managed.kill()
+            managed.wait(timeout=5)
+            registry.release(realization_id)
+
+
+def test_service_rejects_unacceptable_shutdown_exit() -> None:
+    command = (
+        PYTHON_EXECUTABLE_PATH,
+        "-c",
+        "import threading; threading.Event().wait()",
+    )
+    realization_id = RealizationID("child")
+    acceptable_predicate = Predicate("AcceptableShutdownExit")
+    unacceptable_predicate = Predicate("UnacceptableShutdownExit")
+    acceptable_proposition = acceptable_predicate(realization_id)
+    unacceptable_proposition = unacceptable_predicate(realization_id)
+    shutdown_plan = _shutdown_plan(
+        command,
+        realization_id,
+        acceptable_proposition,
+        unacceptable_proposition,
+    )
+    registry = RealizationRegistry()
+    handler = ProcessEffectHandler(registry)
+    source = _ShutdownOutcomeSource(
+        ProcessReturnCodeSource(registry, realization_id), -signal.SIGTERM
+    )
+    interpretation = FluentInterpretation(
+        {
+            acceptable_proposition: source.is_acceptable,
+            unacceptable_proposition: source.is_unacceptable,
+        }
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    execution_id = PlanExecutionID("service")
+    driver = SerialDriver()
+    service = Service(
+        shutdown_plan.definition,
+        driver,
+        execution_id,
+        context,
+        apply_effect=handler.apply,
+        input_keys=(acceptable_proposition, unacceptable_proposition),
+    )
+
+    try:
+        assert service.request_control(PlanAction("start")) is not None
+        managed = registry.lookup(realization_id)
+        assert isinstance(managed, ProcessExecution)
+        assert managed.is_running()
+        assert service.current_node_id() == PlanNodeID("running")
+        applied_arc = service.request_control(
+            PlanAction("anticipate-shutdown")
+        )
+        assert applied_arc is not None
+        assert service.current_node_id() == PlanNodeID("stopping")
+        observed_results = driver.notify_inputs_changed(
+            acceptable_proposition, unacceptable_proposition
+        )
+        assert observed_results.successes == ()
+
+        managed.kill()
+        assert managed.wait(timeout=5) == -signal.SIGKILL
+        observed_results = driver.notify_inputs_changed(
+            acceptable_proposition, unacceptable_proposition
+        )
+        assert observed_results.successes == (
+            TransitionCompleted(execution_id, shutdown_plan.failed_arc),
+        )
+        assert service.current_node_id() == PlanNodeID("failed")
+    finally:
+        managed = registry.lookup(realization_id)
+        if isinstance(managed, ProcessExecution):
+            if managed.is_running():
+                managed.kill()
+            managed.wait(timeout=5)
+            registry.release(realization_id)
 
 
 def test_unbound_process_operation_preserves_plan_state() -> None:
