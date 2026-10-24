@@ -17,6 +17,7 @@ from tripwheel.driver import (
     ActionInapplicable,
     ActionRequestID,
     ActionRequested,
+    AdvancementStopCondition,
     ApplicabilityChanged,
     CoordinationExceptionsError,
     ExecutionOperationError,
@@ -40,7 +41,7 @@ from tripwheel.util.proposition import LogicalContext, Predicate, Valuation
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-24T16:08:46+00:00"
+__date__ = "2026-10-24T18:08:35+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -88,6 +89,105 @@ def test_coordinator_accepts_explicit_service_execution_id() -> None:
     )
     assert first_service.current_node_id() == start_arc.source
     assert second_service.current_node_id() == start_arc.source
+
+
+def test_coordinator_advance_qualifies_exceptions() -> None:
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    initial_id = PlanNodeID("baz")
+    intermediate_id = PlanNodeID("qux")
+    final_id = PlanNodeID("quux")
+    trigger = PlanTrigger(proposition)
+    first_arc = PlanArc(
+        initial_id, intermediate_id, PlanAction("corge"), trigger=trigger
+    )
+    failed_arc = PlanArc(
+        intermediate_id,
+        final_id,
+        PlanAction("grault"),
+        trigger=trigger,
+        effect=_StubEffect(),
+    )
+    plan = Plan(
+        nodes=(
+            PlanNode(initial_id),
+            PlanNode(intermediate_id),
+            PlanNode(final_id),
+        ),
+        arcs=(first_arc, failed_arc),
+        initial=initial_id,
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
+    coordinator = Coordinator()
+    reference = coordinator.add_plan(
+        plan,
+        context,
+        execution_id=PlanExecutionID("garply"),
+        apply_effect=_fail_effect,
+    )
+
+    result = coordinator.advance(reference, raise_on_exception=False)
+
+    assert result.coordination.successes == (
+        TransitionCompleted(reference, first_arc),
+    )
+    assert len(result.coordination.exceptions) == 1
+    assert result.coordination.exceptions[0].execution_id == reference
+    assert result.stopping_conditions == frozenset()
+    with pytest.raises(CoordinationExceptionsError) as captured:
+        coordinator.advance(reference)
+    assert captured.value.result.exceptions[0].execution_id == reference
+
+
+def test_coordinator_advance_qualifies_transitions_and_stops() -> None:
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    first_id = PlanNodeID("baz")
+    second_id = PlanNodeID("qux")
+    trigger = PlanTrigger(proposition)
+    first_arc = PlanArc(
+        first_id, second_id, PlanAction("quux"), trigger=trigger
+    )
+    second_arc = PlanArc(
+        second_id, first_id, PlanAction("corge"), trigger=trigger
+    )
+    plan = Plan(
+        nodes=(PlanNode(first_id), PlanNode(second_id)),
+        arcs=(first_arc, second_arc),
+        initial=first_id,
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
+    execution_id = PlanExecutionID("grault")
+    coordinator = Coordinator()
+    first_reference = coordinator.add_plan(
+        plan, context, execution_id=execution_id
+    )
+    second_driver = coordinator.add_driver()
+    second_reference = coordinator.add_plan(
+        plan, context, execution_id=execution_id, driver=second_driver
+    )
+
+    result = coordinator.advance(
+        first_reference,
+        max_transitions=2,
+        stop_nodes=(first_id,),
+        stop_if_initial=False,
+    )
+
+    assert result.coordination.successes == (
+        TransitionCompleted(first_reference, first_arc),
+        TransitionCompleted(first_reference, second_arc),
+    )
+    stopping_conditions = result.stopping_conditions
+    assert AdvancementStopCondition.STOP_NODE in stopping_conditions
+    assert AdvancementStopCondition.REVISITED_NODE in stopping_conditions
+    assert AdvancementStopCondition.TRANSITION_LIMIT in stopping_conditions
+    other_result = coordinator.advance(
+        second_reference, stop_nodes=(first_id,)
+    )
+    assert other_result.coordination.successes == ()
+    stopping_conditions = other_result.stopping_conditions
+    assert AdvancementStopCondition.STOP_NODE in stopping_conditions
 
 
 def test_coordinator_allocates_driver_handles() -> None:

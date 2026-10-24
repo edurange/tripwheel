@@ -9,6 +9,7 @@ import typing
 
 from tripwheel.driver import (
     ActionInapplicable,
+    AdvancementResult,
     CoordinationResult,
     ExecutionOperationError,
     InputKey,
@@ -27,7 +28,7 @@ from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-24T04:37:24+00:00"
+__date__ = "2026-10-24T18:00:41+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -173,6 +174,35 @@ class Coordinator:
 
     def services(self) -> tuple[Service, ...]:
         return tuple(self._services.values())
+
+    def advance(
+        self,
+        reference: CoordinatorKey,
+        *,
+        max_transitions: int | None = None,
+        stop_nodes: collections.abc.Iterable[PlanNodeID] = (),
+        stop_on_revisit: bool = True,
+        stop_if_initial: bool = True,
+        timeout: float | None = None,
+        raise_on_exception: bool = True,
+    ) -> AdvancementResult[CoordinatorKey]:
+        handle, execution_id = reference
+        driver_result = self._driver_for(handle).advance(
+            execution_id,
+            max_transitions=max_transitions,
+            stop_nodes=stop_nodes,
+            stop_on_revisit=stop_on_revisit,
+            stop_if_initial=stop_if_initial,
+            timeout=timeout,
+            raise_on_exception=False,
+        )
+        coordination = self._qualify_result(handle, driver_result.coordination)
+        result = AdvancementResult(
+            coordination, driver_result.stopping_conditions
+        )
+        if raise_on_exception:
+            coordination.raise_for_exceptions()
+        return result
 
     def request_action(
         self, reference: CoordinatorKey, action: PlanAction
