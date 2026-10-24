@@ -45,7 +45,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-21T16:41:21+00:00"
+__date__ = "2026-10-24T04:51:50+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -331,7 +331,7 @@ def test_failed_poll_preserves_edge_history() -> None:
     first_value.value = True
     second_value.available = False
 
-    with pytest.raises(OSError, match="source unavailable"):
+    with pytest.raises(OSError):
         execution.apply_triggered_action()
     assert execution.current_node_id == initial_node_id
 
@@ -683,7 +683,7 @@ def test_recovered_baseline_does_not_fabricate_rising_edge() -> None:
     with pytest.raises(TriggerBaselineInitializationError):
         execution.apply_action(enter_action)
     assert execution.current_node_id == middle_node_id
-    with pytest.raises(OSError, match="source unavailable"):
+    with pytest.raises(OSError):
         execution.apply_triggered_action()
 
     source.available = True

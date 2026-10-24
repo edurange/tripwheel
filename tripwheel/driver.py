@@ -25,7 +25,7 @@ from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-23T16:57:38+00:00"
+__date__ = "2026-10-23T21:32:31+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -246,6 +246,9 @@ class SerialDriver:
                 dependents.add(execution_id)
         finally:
             self._leave_operation()
+
+    def execution_ids(self) -> tuple[PlanExecutionID, ...]:
+        return tuple(self._executions)
 
     def current_node_id(self, execution_id: PlanExecutionID) -> PlanNodeID:
         return self._execution(execution_id).current_node_id

@@ -11,6 +11,7 @@ from tripwheel.driver import (
     AdvancementStopCondition,
     PlanExecutionID,
     SerialDriver,
+    TransitionCompleted,
 )
 from tripwheel.plan import (
     Plan,
@@ -59,7 +60,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-23T17:42:38+00:00"
+__date__ = "2026-10-24T16:00:12+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -88,11 +89,12 @@ class _MutableValue:
 
 
 def demo_coordinator_polls_executions_on_multiple_drivers() -> None:
-    print("Demo: Coordinator polls executions on multiple drivers")
+    print("Demo: coordinator polls executions on multiple drivers")
     initial_node_id = PlanNodeID("foo")
     destination_node_id = PlanNodeID("bar")
     action = PlanAction("baz")
-    trigger = PlanTrigger(ConstantProposition(True), TriggerMode.LEVEL)
+    proposition = ConstantProposition(True)
+    trigger = PlanTrigger(proposition, TriggerMode.LEVEL)
     arc = PlanArc(
         initial_node_id, destination_node_id, action, trigger=trigger
     )
@@ -103,40 +105,35 @@ def demo_coordinator_polls_executions_on_multiple_drivers() -> None:
     )
     context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
     execution_id = PlanExecutionID("qux")
-    first_driver = SerialDriver()
-    second_driver = SerialDriver()
-    coordinator = Coordinator(first_driver)
-    coordinator.add_plan(plan, context, execution_id=execution_id)
-    coordinator.add_plan(
+    coordinator = Coordinator()
+    first_reference = coordinator.add_plan(
+        plan, context, execution_id=execution_id
+    )
+    second_driver = coordinator.add_driver()
+    second_reference = coordinator.add_plan(
         plan, context, execution_id=execution_id, driver=second_driver
     )
 
-    coordinator.poll_triggers()
-    observed_first_node_id = first_driver.current_node_id(execution_id)
-    observed_second_node_id = second_driver.current_node_id(execution_id)
+    expected_transitions = (
+        TransitionCompleted(first_reference, arc),
+        TransitionCompleted(second_reference, arc),
+    )
+    observed_transitions = coordinator.poll_triggers().successes
 
-    print(f"{destination_node_id=}")
-    print(f"{observed_first_node_id=}")
-    first_success = observed_first_node_id == destination_node_id
+    print(f"{observed_transitions=}")
+    print(f"{expected_transitions=}")
+    success = observed_transitions == expected_transitions
     eq_string = "=="
-    if not first_success:
+    if not success:
         eq_string = "!="
-    print("observed_first_node_id " + eq_string + " destination_node_id")
+    print("observed_transitions " + eq_string + " expected_transitions")
 
-    print(f"{observed_second_node_id=}")
-    second_success = observed_second_node_id == destination_node_id
-    eq_string = "=="
-    if not second_success:
-        eq_string = "!="
-    print("observed_second_node_id " + eq_string + " destination_node_id")
-
-    success = first_success and second_success
     print(f"({type(coordinator).__name__}): ", end="")
     if success:
         print("Both drivers advanced their executions")
     else:
-        print("The two drivers did not both advance")
-    print()
+        print("Coordinator did not observe the expected transitions")
+    print("\n")
 
 
 def demo_fluent_interpretation_reflects_changed_source_value() -> None:

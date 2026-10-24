@@ -4,48 +4,94 @@
 """Registration of plans and services across coordination drivers."""
 
 import collections.abc
+import dataclasses
 import typing
 
 from tripwheel.driver import (
+    ActionInapplicable,
     CoordinationResult,
     ExecutionOperationError,
     InputKey,
+    ObservationSubscription,
     PlanExecutionID,
     SerialDriver,
     TransitionCompleted,
 )
 from tripwheel.effect import PlanEffect
-from tripwheel.plan import Plan
+from tripwheel.exceptions import TripwheelBaseException
+from tripwheel.plan import Plan, PlanAction, PlanArc, PlanNodeID
 from tripwheel.service import Service, ServiceDefinition
 from tripwheel.util.immutable_mapping import ImmutableMapping
 from tripwheel.util.proposition import LogicalContext
+from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-23T01:02:43+00:00"
+__date__ = "2026-10-24T04:37:24+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
 
 
-type CoordinatorKey = tuple[SerialDriver, PlanExecutionID]
+type CoordinatorKey = tuple[DriverHandle, PlanExecutionID]
+
+
+class DriverIDUnavailableError(TripwheelBaseException):
+    """A driver identifier is reserved or already registered."""
+
+
+class DriverAlreadyManagedError(TripwheelBaseException):
+    """The same driver instance is already managed by this coordinator."""
+
+
+class DriverHandleNotFoundError(TripwheelBaseException):
+    """Driver handle does not identify a managed driver."""
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class DriverID(Symbol):
+    pass
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class DriverHandle:
+    coordinator: "Coordinator"
+    driver_id: DriverID
 
 
 class Coordinator:
     """Register plan executions and services under one management scope."""
 
-    _default_driver: SerialDriver | None
-    _registrations: dict[CoordinatorKey, Service | None]
+    _drivers: dict[DriverID, SerialDriver]
+    _services: dict[CoordinatorKey, Service]
+    _next_driver_number: int
 
-    def __init__(self, driver: SerialDriver | None = None) -> None:
-        self._default_driver = driver
-        self._registrations = {}
+    def __init__(self) -> None:
+        self._drivers = {}
+        self._services = {}
+        self._next_driver_number = 0
 
-    @property
-    def default_driver(self) -> SerialDriver:
-        if self._default_driver is None:
-            self._default_driver = SerialDriver()
-        return self._default_driver
+    def add_driver(
+        self,
+        factory: collections.abc.Callable[[], SerialDriver] = SerialDriver,
+        *,
+        driver_id: DriverID | None = None,
+    ) -> DriverHandle:
+        selected_id = driver_id
+        if selected_id is None:
+            while True:
+                selected_id = DriverID(f"driver-{self._next_driver_number}")
+                self._next_driver_number += 1
+                if selected_id not in self._drivers:
+                    break
+        if selected_id in self._drivers:
+            raise DriverIDUnavailableError(selected_id)
+        driver = factory()
+        for managed_driver in self._drivers.values():
+            if driver is managed_driver:
+                raise DriverAlreadyManagedError(selected_id)
+        self._drivers[selected_id] = driver
+        return DriverHandle(self, selected_id)
 
     def add_plan[TVAL](
         self,
@@ -53,14 +99,12 @@ class Coordinator:
         context: LogicalContext[TVAL] | None = None,
         *,
         execution_id: PlanExecutionID,
-        driver: SerialDriver | None = None,
+        driver: DriverHandle | None = None,
         apply_effect: typing.Callable[[PlanEffect], None] | None = None,
         input_keys: collections.abc.Iterable[InputKey] = (),
         track_applicability: bool = False,
     ) -> CoordinatorKey:
-        selected_driver = driver
-        if selected_driver is None:
-            selected_driver = self.default_driver
+        selected_handle, selected_driver = self._select_driver(driver)
         selected_driver.create_execution(
             execution_id,
             plan,
@@ -69,9 +113,7 @@ class Coordinator:
             input_keys,
             track_applicability=track_applicability,
         )
-        reference = (selected_driver, execution_id)
-        self._registrations[reference] = None
-        return reference
+        return selected_handle, execution_id
 
     def add_service[TVAL](
         self,
@@ -79,14 +121,12 @@ class Coordinator:
         context: LogicalContext[TVAL] | None = None,
         *,
         execution_id: PlanExecutionID | None = None,
-        driver: SerialDriver | None = None,
+        driver: DriverHandle | None = None,
         apply_effect: typing.Callable[[PlanEffect], None] | None = None,
         input_keys: collections.abc.Iterable[InputKey] = (),
         track_applicability: bool = False,
     ) -> Service:
-        selected_driver = driver
-        if selected_driver is None:
-            selected_driver = self.default_driver
+        selected_handle, selected_driver = self._select_driver(driver)
         selected_id = execution_id
         if selected_id is None:
             selected_id = PlanExecutionID(definition.id.value)
@@ -99,7 +139,7 @@ class Coordinator:
             input_keys,
             track_applicability=track_applicability,
         )
-        self._registrations[selected_driver, selected_id] = service
+        self._services[selected_handle, selected_id] = service
         return service
 
     def poll_triggers(
@@ -116,19 +156,69 @@ class Coordinator:
         return result
 
     def references(self) -> tuple[CoordinatorKey, ...]:
-        return tuple(self._registrations)
+        references = []
+        for driver_id, driver in self._drivers.items():
+            handle = DriverHandle(self, driver_id)
+            for execution_id in driver.execution_ids():
+                references.append((handle, execution_id))
+        return tuple(references)
 
     def registrations(
         self,
     ) -> collections.abc.Mapping[CoordinatorKey, Service | None]:
-        return ImmutableMapping(self._registrations)
+        registrations = {}
+        for reference in self.references():
+            registrations[reference] = self._services.get(reference)
+        return ImmutableMapping(registrations)
 
     def services(self) -> tuple[Service, ...]:
-        services = []
-        for service in self._registrations.values():
-            if service is not None:
-                services.append(service)
-        return tuple(services)
+        return tuple(self._services.values())
+
+    def request_action(
+        self, reference: CoordinatorKey, action: PlanAction
+    ) -> PlanArc | None:
+        handle, execution_id = reference
+        return self._driver_for(handle).request_action(execution_id, action)
+
+    def request_action_result(
+        self, reference: CoordinatorKey, action: PlanAction
+    ) -> CoordinationResult[CoordinatorKey]:
+        handle, execution_id = reference
+        driver_result = self._driver_for(handle).request_action_result(
+            execution_id, action
+        )
+        return self._qualify_result(handle, driver_result)
+
+    def subscribe_observations(
+        self, driver: DriverHandle | None = None
+    ) -> ObservationSubscription:
+        _, selected_driver = self._select_driver(driver)
+        return selected_driver.subscribe_observations()
+
+    def _select_driver(
+        self, handle: DriverHandle | None
+    ) -> tuple[DriverHandle, SerialDriver]:
+        selected_handle = handle
+        if selected_handle is None:
+            default_id = DriverID("default")
+            if default_id in self._drivers:
+                selected_handle = DriverHandle(self, default_id)
+            else:
+                selected_handle = self.add_driver(driver_id=default_id)
+        return selected_handle, self._driver_for(selected_handle)
+
+    def _driver_for(self, handle: DriverHandle) -> SerialDriver:
+        if handle.coordinator is not self:
+            raise DriverHandleNotFoundError(
+                f"Driver {handle.driver_id} belongs to another coordinator"
+            )
+        try:
+            return self._drivers[handle.driver_id]
+        except KeyError as error:
+            raise DriverHandleNotFoundError(
+                f"Driver {handle.driver_id} is not registered with this "
+                "coordinator"
+            ) from error
 
     def _poll_drivers(
         self,
@@ -138,36 +228,60 @@ class Coordinator:
     ) -> CoordinationResult[CoordinatorKey]:
         successes = []
         exceptions = []
-        notified_drivers = set()
-        for driver, _execution_id in self._registrations:
-            if driver in notified_drivers:
-                continue
-            notified_drivers.add(driver)
+        for driver_id, driver in self._drivers.items():
+            handle = DriverHandle(self, driver_id)
             if keys is None:
                 driver_result = driver.poll_triggers(raise_on_exception=False)
             else:
                 driver_result = driver.notify_inputs_changed(
                     *keys, raise_on_exception=False
                 )
-            for exception in driver_result.exceptions:
-                exceptions.append(
-                    ExecutionOperationError(
-                        (driver, exception.execution_id),
-                        exception.error,
-                        exception.request_id,
-                    )
-                )
-            for success in driver_result.successes:
-                successes.append(
-                    TransitionCompleted(
-                        (driver, success.execution_id),
-                        success.arc,
-                        success.request_id,
-                    )
-                )
+            qualified = self._qualify_result(handle, driver_result)
+            successes.extend(qualified.successes)
+            exceptions.extend(qualified.exceptions)
         result = CoordinationResult(
             successes=tuple(successes), exceptions=tuple(exceptions)
         )
         if raise_on_exception:
             result.raise_for_exceptions()
+        return result
+
+    def _qualify_result(
+        self,
+        handle: DriverHandle,
+        driver_result: CoordinationResult[PlanExecutionID],
+    ) -> CoordinationResult[CoordinatorKey]:
+        successes = []
+        failures = []
+        exceptions = []
+        for success in driver_result.successes:
+            successes.append(
+                TransitionCompleted(
+                    (handle, success.execution_id),
+                    success.arc,
+                    success.request_id,
+                )
+            )
+        for failure in driver_result.failures:
+            failures.append(
+                ActionInapplicable(
+                    (handle, failure.execution_id),
+                    failure.action,
+                    failure.node_id,
+                    failure.request_id,
+                )
+            )
+        for exception in driver_result.exceptions:
+            exceptions.append(
+                ExecutionOperationError(
+                    (handle, exception.execution_id),
+                    exception.error,
+                    exception.request_id,
+                )
+            )
+        result = CoordinationResult(
+            successes=tuple(successes),
+            failures=tuple(failures),
+            exceptions=tuple(exceptions),
+        )
         return result

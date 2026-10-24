@@ -6,7 +6,7 @@
 import dataclasses
 import sys
 
-from tripwheel.coordinator import Coordinator
+from tripwheel.coordinator import Coordinator, DriverHandle, DriverID
 from tripwheel.driver import PlanExecutionID, TransitionCompleted
 from tripwheel.plan import (
     Plan,
@@ -37,7 +37,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-22T15:58:10+00:00"
+__date__ = "2026-10-24T15:58:54+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -192,12 +192,15 @@ def test_service_readiness_conditions_worker_start() -> None:
 
         observed_results = coordinator.notify_inputs_changed(proposition)
         observed_transitions = observed_results.successes
-        assert observed_transitions == (
-            TransitionCompleted(
-                (coordinator.default_driver, PlanExecutionID(worker_id.value)),
-                worker_definition.plan.arcs[0],
-            ),
+        default_handle = DriverHandle(coordinator, DriverID("default"))
+        worker_execution_id = PlanExecutionID(worker_id.value)
+        worker_reference = (default_handle, worker_execution_id)
+        worker_start_arc = worker_definition.plan.arcs[0]
+        expected_transition = TransitionCompleted(
+            worker_reference, worker_start_arc
         )
+
+        assert observed_transitions == (expected_transition,)
         assert worker.current_node_id() == PlanNodeID("running")
         assert isinstance(
             registry.lookup(worker_realization_id), ProcessExecution
