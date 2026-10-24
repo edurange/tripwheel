@@ -52,7 +52,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-23T17:09:08+00:00"
+__date__ = "2026-10-24T20:17:14+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -768,6 +768,34 @@ def test_input_dependencies_apply_across_plan_states() -> None:
         TransitionCompleted(execution_id, second_arc),
     )
     assert driver.current_node_id(execution_id) == final_id
+
+
+def test_input_dependent_selection_preserves_registration_order() -> None:
+    first_node_id = PlanNodeID("foo")
+    second_node_id = PlanNodeID("bar")
+    trigger = PlanTrigger(ConstantProposition(True))
+    arc = PlanArc(
+        first_node_id, second_node_id, PlanAction("baz"), trigger=trigger
+    )
+    plan = _two_node_plan(arc)
+    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+    first_id = PlanExecutionID("qux")
+    second_id = PlanExecutionID("quux")
+    third_id = PlanExecutionID("corge")
+    driver = SerialDriver()
+    driver.create_execution(
+        first_id, plan, context, input_keys=("grault", "garply")
+    )
+    driver.create_execution(second_id, plan, context, input_keys=("garply",))
+    driver.create_execution(third_id, plan, context, input_keys=("waldo",))
+
+    selected = driver.dependent_execution_ids("waldo", "garply", "grault")
+
+    assert selected == (first_id, second_id, third_id)
+    assert driver.dependent_execution_ids("fred") == ()
+    assert driver.dependent_execution_ids() == ()
+    assert driver.current_node_id(first_id) == first_node_id
+    assert driver.current_node_id(second_id) == first_node_id
 
 
 def test_input_notification_reports_applicability_changes() -> None:

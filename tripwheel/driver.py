@@ -25,7 +25,7 @@ from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-23T21:32:31+00:00"
+__date__ = "2026-10-24T20:02:10+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -250,6 +250,19 @@ class SerialDriver:
     def execution_ids(self) -> tuple[PlanExecutionID, ...]:
         return tuple(self._executions)
 
+    def dependent_execution_ids(
+        self, *changed_inputs: InputKey
+    ) -> tuple[PlanExecutionID, ...]:
+        affected = set()
+        for input_key in changed_inputs:
+            affected.update(self._input_dependents.get(input_key, ()))
+        selected = tuple(
+            execution_id
+            for execution_id in self._executions
+            if execution_id in affected
+        )
+        return selected
+
     def current_node_id(self, execution_id: PlanExecutionID) -> PlanNodeID:
         return self._execution(execution_id).current_node_id
 
@@ -428,18 +441,13 @@ class SerialDriver:
     ) -> CoordinationResult[PlanExecutionID]:
         self._enter_operation()
         try:
-            affected = None
+            selected = self.execution_ids()
             if changed_inputs is not None:
-                affected = set()
-                for changed_input in changed_inputs:
-                    affected.update(
-                        self._input_dependents.get(changed_input, ())
-                    )
+                selected = self.dependent_execution_ids(*changed_inputs)
             successes = []
             exceptions = []
-            for execution_id, execution in self._executions.items():
-                if affected is not None and execution_id not in affected:
-                    continue
+            for execution_id in selected:
+                execution = self._executions[execution_id]
                 step = self._evaluate_triggered_execution(
                     execution_id, execution
                 )
