@@ -19,6 +19,7 @@ from tripwheel.driver import (
     ActionInapplicable,
     ActionRequestID,
     ActionRequested,
+    AdvancementResult,
     AdvancementStopCondition,
     ApplicabilityChanged,
     CoordinationExceptionsError,
@@ -43,7 +44,7 @@ from tripwheel.util.proposition import LogicalContext, Predicate, Valuation
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-25T00:34:42+00:00"
+__date__ = "2026-10-25T04:08:23+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -140,15 +141,15 @@ def test_coordinator_advance_qualifies_exceptions() -> None:
 
     result = coordinator.advance(reference, raise_on_exception=False)
 
-    assert result.coordination.successes == (
-        TransitionCompleted(reference, first_arc),
-    )
-    assert len(result.coordination.exceptions) == 1
-    assert result.coordination.exceptions[0].execution_id == reference
+    assert result.successes == (TransitionCompleted(reference, first_arc),)
+    assert len(result.exceptions) == 1
+    assert result.exceptions[0].execution_id == reference
     assert result.stopping_conditions == frozenset()
     with pytest.raises(CoordinationExceptionsError) as captured:
         coordinator.advance(reference)
     assert captured.value.result.exceptions[0].execution_id == reference
+    assert isinstance(captured.value.result, AdvancementResult)
+    assert captured.value.result.stopping_conditions == frozenset()
 
 
 def test_coordinator_advance_qualifies_transitions_and_stops() -> None:
@@ -186,7 +187,7 @@ def test_coordinator_advance_qualifies_transitions_and_stops() -> None:
         stop_if_initial=False,
     )
 
-    assert result.coordination.successes == (
+    assert result.successes == (
         TransitionCompleted(first_reference, first_arc),
         TransitionCompleted(first_reference, second_arc),
     )
@@ -197,7 +198,7 @@ def test_coordinator_advance_qualifies_transitions_and_stops() -> None:
     other_result = coordinator.advance(
         second_reference, stop_nodes=(first_id,)
     )
-    assert other_result.coordination.successes == ()
+    assert other_result.successes == ()
     stopping_conditions = other_result.stopping_conditions
     assert AdvancementStopCondition.STOP_NODE in stopping_conditions
 

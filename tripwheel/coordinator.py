@@ -21,20 +21,23 @@ from tripwheel.driver import (
 from tripwheel.effect import PlanEffect
 from tripwheel.exceptions import TripwheelBaseException
 from tripwheel.plan import Plan, PlanAction, PlanArc, PlanNodeID
+from tripwheel.references import (
+    CoordinatorID,
+    CoordinatorKey,
+    DriverHandle,
+    DriverID,
+)
+from tripwheel.scheduler import FIFOScheduler
 from tripwheel.service import Service, ServiceDefinition
 from tripwheel.util.immutable_mapping import ImmutableMapping
 from tripwheel.util.proposition import LogicalContext
-from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-25T00:24:43+00:00"
+__date__ = "2026-10-25T03:44:39+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
-
-
-type CoordinatorKey = tuple[DriverHandle, PlanExecutionID]
 
 
 class DriverIDUnavailableError(TripwheelBaseException):
@@ -45,6 +48,14 @@ class CoordinatorIDUnavailableError(TripwheelBaseException):
     """A coordinator identifier has already been allocated."""
 
 
+class SchedulingNotConfiguredError(TripwheelBaseException):
+    """The coordinator has no configured scheduler."""
+
+
+class SchedulingConfigurationError(ValueError, TripwheelBaseException):
+    """A scheduled turn must have a positive evaluation bound."""
+
+
 class DriverAlreadyManagedError(TripwheelBaseException):
     """The same driver instance is already managed by this coordinator."""
 
@@ -53,20 +64,9 @@ class DriverHandleNotFoundError(TripwheelBaseException):
     """Driver handle does not identify a managed driver."""
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
-class CoordinatorID(Symbol):
-    pass
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class DriverID(Symbol):
-    pass
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class DriverHandle:
-    coordinator_id: CoordinatorID
-    driver_id: DriverID
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class SchedulingTurnResult(CoordinationResult[CoordinatorKey]):
+    evaluated: tuple[CoordinatorKey, ...] = ()
 
 
 class Coordinator:
@@ -79,8 +79,20 @@ class Coordinator:
     _drivers: dict[DriverID, SerialDriver]
     _services: dict[CoordinatorKey, Service]
     _next_driver_number: int
+    _scheduler: FIFOScheduler | None
+    _scheduled_turn_in_progress: bool
 
-    def __init__(self, *, coordinator_id: CoordinatorID | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        coordinator_id: CoordinatorID | None = None,
+        scheduler_factory: (
+            collections.abc.Callable[[], FIFOScheduler] | None
+        ) = None,
+    ) -> None:
+        scheduler = None
+        if scheduler_factory is not None:
+            scheduler = scheduler_factory()
         selected_id = coordinator_id
         if selected_id is None:
             while True:
@@ -97,6 +109,8 @@ class Coordinator:
         self._drivers = {}
         self._services = {}
         self._next_driver_number = 0
+        self._scheduler = scheduler
+        self._scheduled_turn_in_progress = False
 
     @property
     def id(self) -> CoordinatorID:
@@ -122,7 +136,12 @@ class Coordinator:
             if driver is managed_driver:
                 raise DriverAlreadyManagedError(selected_id)
         self._drivers[selected_id] = driver
-        return DriverHandle(self.id, selected_id)
+        handle = DriverHandle(self.id, selected_id)
+        if self._scheduler is not None:
+            self._scheduler._watch_driver(
+                handle, driver.subscribe_observations()
+            )
+        return handle
 
     def add_plan[TVAL](
         self,
@@ -144,7 +163,10 @@ class Coordinator:
             input_keys,
             track_applicability=track_applicability,
         )
-        return selected_handle, execution_id
+        reference = (selected_handle, execution_id)
+        if self._scheduler is not None:
+            self._scheduler._admit(reference)
+        return reference
 
     def add_service[TVAL](
         self,
@@ -170,8 +192,56 @@ class Coordinator:
             input_keys,
             track_applicability=track_applicability,
         )
-        self._services[selected_handle, selected_id] = service
+        reference = (selected_handle, selected_id)
+        self._services[reference] = service
+        if self._scheduler is not None:
+            self._scheduler._admit(reference)
         return service
+
+    def scheduled_pending(self) -> tuple[CoordinatorKey, ...]:
+        return self._require_scheduler().pending()
+
+    def run_scheduled_turn(
+        self, *, max_evaluations: int = 1, raise_on_exception: bool = True
+    ) -> SchedulingTurnResult:
+        scheduler = self._require_scheduler()
+        if max_evaluations < 1:
+            raise SchedulingConfigurationError(
+                f"max_evaluations must be positive, got {max_evaluations}"
+            )
+        if self._scheduled_turn_in_progress:
+            return SchedulingTurnResult(evaluated=())
+        self._scheduled_turn_in_progress = True
+        try:
+            evaluated = []
+            successes = []
+            failures = []
+            exceptions = []
+            for _ in range(max_evaluations):
+                reference = scheduler._next_pending()
+                if reference is None:
+                    break
+                evaluated.append(reference)
+                advancement = self.advance(
+                    reference,
+                    max_transitions=1,
+                    stop_on_revisit=False,
+                    raise_on_exception=False,
+                )
+                successes.extend(advancement.successes)
+                failures.extend(advancement.failures)
+                exceptions.extend(advancement.exceptions)
+        finally:
+            self._scheduled_turn_in_progress = False
+        result = SchedulingTurnResult(
+            successes=tuple(successes),
+            failures=tuple(failures),
+            exceptions=tuple(exceptions),
+            evaluated=tuple(evaluated),
+        )
+        if raise_on_exception:
+            result.raise_for_exceptions()
+        return result
 
     def poll_triggers(
         self, *, raise_on_exception: bool = True
@@ -226,12 +296,15 @@ class Coordinator:
             timeout=timeout,
             raise_on_exception=False,
         )
-        coordination = self._qualify_result(handle, driver_result.coordination)
+        coordination = self._qualify_result(handle, driver_result)
         result = AdvancementResult(
-            coordination, driver_result.stopping_conditions
+            successes=coordination.successes,
+            failures=coordination.failures,
+            exceptions=coordination.exceptions,
+            stopping_conditions=driver_result.stopping_conditions,
         )
         if raise_on_exception:
-            coordination.raise_for_exceptions()
+            result.raise_for_exceptions()
         return result
 
     def request_action(
@@ -254,6 +327,13 @@ class Coordinator:
     ) -> ObservationSubscription:
         _, selected_driver = self._select_driver(driver)
         return selected_driver.subscribe_observations()
+
+    def _require_scheduler(self) -> FIFOScheduler:
+        if self._scheduler is None:
+            raise SchedulingNotConfiguredError(
+                f"Coordinator {self.id.value} has no configured scheduler"
+            )
+        return self._scheduler
 
     def _select_driver(
         self, handle: DriverHandle | None

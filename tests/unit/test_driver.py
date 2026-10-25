@@ -13,6 +13,7 @@ from tripwheel.driver import (
     AdvancementStopCondition,
     ApplicabilityChanged,
     ApplicabilityResynchronized,
+    CoordinationResult,
     DriverOperationInProgressError,
     ExecutionOperationError,
     CoordinationExceptionsError,
@@ -52,7 +53,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-24T20:17:14+00:00"
+__date__ = "2026-10-25T04:10:37+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -248,7 +249,7 @@ def test_advance_composes_stopping_conditions() -> None:
         TransitionCompleted(execution_id, first_arc),
         TransitionCompleted(execution_id, second_arc),
     )
-    assert result.coordination.successes == expected_transitions
+    assert result.successes == expected_transitions
     assert result.stopping_conditions == frozenset(
         {
             AdvancementStopCondition.STOP_NODE,
@@ -276,15 +277,13 @@ def test_advance_honors_initial_stop_node() -> None:
 
     result = driver.advance(execution_id, stop_nodes=(initial_id,))
 
-    assert result.coordination.successes == ()
+    assert result.successes == ()
     assert result.stopping_conditions == frozenset(
         {AdvancementStopCondition.STOP_NODE}
     )
     assert driver.current_node_id(execution_id) == initial_id
     observed = driver.advance(execution_id)
-    assert observed.coordination.successes == (
-        TransitionCompleted(execution_id, arc),
-    )
+    assert observed.successes == (TransitionCompleted(execution_id, arc),)
     assert observed.stopping_conditions == frozenset(
         {AdvancementStopCondition.QUIESCENT}
     )
@@ -299,15 +298,19 @@ def test_advance_preserves_committed_transitions_after_error() -> None:
     subscription = driver.subscribe_observations()
 
     observed = driver.advance(execution_id, raise_on_exception=False)
-
+    assert isinstance(observed, CoordinationResult)
     success = TransitionCompleted(execution_id, arc)
-    assert observed.coordination.successes == (success,)
-    assert len(observed.coordination.exceptions) == 1
-    exception = observed.coordination.exceptions[0]
+    assert observed.successes == (success,)
+    assert len(observed.exceptions) == 1
+    exception = observed.exceptions[0]
     assert isinstance(exception.error, TriggerBaselineInitializationError)
     assert observed.stopping_conditions == frozenset()
     assert driver.current_node_id(execution_id) == arc.destination
     assert subscription.drain() == (success, exception)
+    with pytest.raises(CoordinationExceptionsError) as captured:
+        observed.raise_for_exceptions()
+    assert captured.value.result is observed
+    assert captured.value.derive(captured.value.exceptions).result == observed
 
 
 def test_advance_rejects_reentrant_progression() -> None:
@@ -333,9 +336,9 @@ def test_advance_rejects_reentrant_progression() -> None:
 
     result = driver.advance(execution_id, raise_on_exception=False)
 
-    assert result.coordination.successes == ()
-    assert len(result.coordination.exceptions) == 1
-    exception = result.coordination.exceptions[0]
+    assert result.successes == ()
+    assert len(result.exceptions) == 1
+    exception = result.exceptions[0]
     assert isinstance(exception.error, PlanEffectApplicationError)
     assert isinstance(
         exception.error.__cause__, DriverOperationInProgressError
@@ -382,7 +385,7 @@ def test_advance_stops_after_transition_budget() -> None:
         execution_id, max_transitions=3, stop_on_revisit=False
     )
 
-    assert observed.coordination.successes == (
+    assert observed.successes == (
         TransitionCompleted(execution_id, first_arc),
         TransitionCompleted(execution_id, second_arc),
         TransitionCompleted(execution_id, first_arc),
@@ -410,7 +413,7 @@ def test_advance_timeout_before_first_transition() -> None:
 
     result = driver.advance(execution_id, timeout=0.5)
 
-    assert result.coordination.successes == ()
+    assert result.successes == ()
     assert result.stopping_conditions == frozenset(
         {AdvancementStopCondition.TIMEOUT}
     )
@@ -440,9 +443,7 @@ def test_advance_timeout_coincides_with_other_stops() -> None:
         timeout=0.5,
     )
 
-    assert result.coordination.successes == (
-        TransitionCompleted(execution_id, arc),
-    )
+    assert result.successes == (TransitionCompleted(execution_id, arc),)
     assert result.stopping_conditions == frozenset(
         {
             AdvancementStopCondition.STOP_NODE,
@@ -479,7 +480,7 @@ def test_advance_tracks_applicability_without_transition() -> None:
 
     result = driver.advance(execution_id)
 
-    assert result.coordination.successes == ()
+    assert result.successes == ()
     assert result.stopping_conditions == frozenset(
         {AdvancementStopCondition.QUIESCENT}
     )

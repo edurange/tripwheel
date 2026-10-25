@@ -25,7 +25,7 @@ from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-24T20:02:10+00:00"
+__date__ = "2026-10-25T03:41:46+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -149,10 +149,9 @@ class AdvancementStopCondition(enum.Enum):
     TRANSITION_LIMIT = enum.auto()
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
-class AdvancementResult[IDTYPE]:
-    coordination: CoordinationResult[IDTYPE]
-    stopping_conditions: frozenset[AdvancementStopCondition]
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class AdvancementResult[IDTYPE](CoordinationResult[IDTYPE]):
+    stopping_conditions: frozenset[AdvancementStopCondition] = frozenset()
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -409,12 +408,13 @@ class SerialDriver:
                     break
         finally:
             self._leave_operation()
-        coordination = CoordinationResult(
-            successes=tuple(successes), exceptions=tuple(exceptions)
+        result = AdvancementResult(
+            successes=tuple(successes),
+            exceptions=tuple(exceptions),
+            stopping_conditions=frozenset(stops),
         )
-        result = AdvancementResult(coordination, frozenset(stops))
         if raise_on_exception:
-            coordination.raise_for_exceptions()
+            result.raise_for_exceptions()
         return result
 
     def poll_triggers(

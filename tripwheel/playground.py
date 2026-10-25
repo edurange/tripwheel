@@ -40,6 +40,7 @@ from tripwheel.realization import (
     RealizationRegistry,
 )
 from tripwheel.runtime import PlanExecution
+from tripwheel.scheduler import FIFOScheduler
 from tripwheel.service import (
     Service,
     ServiceDefinition,
@@ -60,7 +61,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-24T16:00:12+00:00"
+__date__ = "2026-10-25T01:38:03+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -134,6 +135,50 @@ def demo_coordinator_polls_executions_on_multiple_drivers() -> None:
     else:
         print("Coordinator did not observe the expected transitions")
     print("\n")
+
+
+def demo_coordinator_requeues_scheduled_progress_behind_waiting_work() -> None:
+    print("Demo: Coordinator requeues scheduled progress behind waiting work")
+    first_node_id = PlanNodeID("foo")
+    second_node_id = PlanNodeID("bar")
+    arc = PlanArc(
+        first_node_id,
+        second_node_id,
+        PlanAction("baz"),
+        trigger=PlanTrigger(ConstantProposition(True)),
+    )
+    plan = Plan(
+        nodes=(PlanNode(first_node_id), PlanNode(second_node_id)),
+        arcs=(arc,),
+        initial=first_node_id,
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
+    coordinator = Coordinator(scheduler_factory=FIFOScheduler)
+    first_reference = coordinator.add_plan(
+        plan, context, execution_id=PlanExecutionID("qux")
+    )
+    second_reference = coordinator.add_plan(
+        plan, context, execution_id=PlanExecutionID("quux")
+    )
+    expected_pending = (second_reference, first_reference)
+
+    coordinator.run_scheduled_turn()
+    observed_pending = coordinator.scheduled_pending()
+
+    print(f"{observed_pending=}")
+    print(f"{expected_pending=}")
+    success = observed_pending == expected_pending
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_pending " + eq_string + " expected_pending")
+
+    print(f"({type(coordinator).__name__}): ", end="")
+    if success:
+        print("Successful scheduled progression joined the back of the queue")
+    else:
+        print("Scheduling did not retain FIFO order after progression")
+    print()
 
 
 def demo_fluent_interpretation_reflects_changed_source_value() -> None:
@@ -1303,6 +1348,7 @@ def demo_service_reports_overlapping_state_labels() -> None:
 
 if __name__ == "__main__":
     demo_coordinator_polls_executions_on_multiple_drivers()
+    demo_coordinator_requeues_scheduled_progress_behind_waiting_work()
     demo_fluent_interpretation_reflects_changed_source_value()
     demo_logical_context_evaluates_assigned_atomic_proposition()
     demo_logical_context_evaluates_conjunction_with_false_operand()
