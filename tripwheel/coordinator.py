@@ -11,6 +11,7 @@ from tripwheel.driver import (
     ActionInapplicable,
     AdvancementResult,
     CoordinationResult,
+    DEFAULT_OBSERVATION_BUFFER_SIZE,
     ExecutionOperationError,
     InputKey,
     ObservationSubscription,
@@ -34,7 +35,7 @@ from tripwheel.util.proposition import LogicalContext
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-25T03:44:39+00:00"
+__date__ = "2026-10-25T16:39:43+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -323,10 +324,13 @@ class Coordinator:
         return self._qualify_result(handle, driver_result)
 
     def subscribe_observations(
-        self, driver: DriverHandle | None = None
+        self,
+        driver: DriverHandle | None = None,
+        *,
+        max_pending: int = DEFAULT_OBSERVATION_BUFFER_SIZE,
     ) -> ObservationSubscription:
         _, selected_driver = self._select_driver(driver)
-        return selected_driver.subscribe_observations()
+        return selected_driver.subscribe_observations(max_pending=max_pending)
 
     def _require_scheduler(self) -> FIFOScheduler:
         if self._scheduler is None:

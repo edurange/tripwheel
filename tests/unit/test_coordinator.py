@@ -24,6 +24,7 @@ from tripwheel.driver import (
     ApplicabilityChanged,
     CoordinationExceptionsError,
     ExecutionOperationError,
+    ObservationSubscriptionExpiredError,
     PlanExecutionAlreadyExistsError,
     PlanExecutionID,
     SerialDriver,
@@ -44,7 +45,7 @@ from tripwheel.util.proposition import LogicalContext, Predicate, Valuation
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-25T04:08:23+00:00"
+__date__ = "2026-10-25T16:45:19+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -377,6 +378,17 @@ def test_coordinator_leaves_duplicate_rejection_to_driver() -> None:
     assert coordinator.services() == (service,)
     assert coordinator.references() == (service_reference,)
     assert service.current_node_id() == start_arc.source
+
+
+def test_coordinator_passes_observation_subscription_capacity() -> None:
+    plan, arc = _two_node_plan()
+    coordinator = Coordinator()
+    reference = coordinator.add_plan(plan, execution_id=PlanExecutionID("foo"))
+    subscription = coordinator.subscribe_observations(max_pending=1)
+
+    coordinator.request_action(reference, arc.action)
+    with pytest.raises(ObservationSubscriptionExpiredError):
+        subscription.drain()
 
 
 def test_coordinator_polls_distinct_drivers() -> None:

@@ -13,10 +13,12 @@ from tripwheel.driver import (
     AdvancementStopCondition,
     ApplicabilityChanged,
     ApplicabilityResynchronized,
+    CoordinationExceptionsError,
     CoordinationResult,
     DriverOperationInProgressError,
     ExecutionOperationError,
-    CoordinationExceptionsError,
+    ObservationSubscriptionConfigurationError,
+    ObservationSubscriptionExpiredError,
     PlanExecutionAlreadyExistsError,
     PlanExecutionID,
     PlanExecutionNotFoundError,
@@ -53,7 +55,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-25T04:10:37+00:00"
+__date__ = "2026-10-25T16:44:20+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -887,6 +889,131 @@ def test_notification_selects_input_dependents() -> None:
     assert results.successes == (TransitionCompleted(second_id, second_arc),)
 
 
+def test_observation_subscribers_observe_actions_independently() -> None:
+    initial_id = PlanNodeID("foo")
+    final_id = PlanNodeID("bar")
+    action = PlanAction("baz")
+    arc = PlanArc(initial_id, final_id, action)
+    plan = _two_node_plan(arc)
+    first_id = PlanExecutionID("qux")
+    second_id = PlanExecutionID("quux")
+    driver = SerialDriver()
+    driver.create_execution(first_id, plan)
+    driver.create_execution(second_id, plan)
+    first_subscription = driver.subscribe_observations()
+    second_subscription = driver.subscribe_observations()
+
+    assert driver.request_action(first_id, action) == arc
+    first_observations = (
+        ActionRequested(first_id, action, ActionRequestID(0)),
+        TransitionCompleted(first_id, arc, ActionRequestID(0)),
+    )
+    assert first_subscription.drain() == first_observations
+    assert second_subscription.drain() == first_observations
+
+    assert driver.request_action(second_id, action) == arc
+    second_observations = (
+        ActionRequested(second_id, action, ActionRequestID(1)),
+        TransitionCompleted(second_id, arc, ActionRequestID(1)),
+    )
+    assert first_subscription.drain() == second_observations
+    assert second_subscription.drain() == second_observations
+
+
+def test_observation_subscription_capacity_resets_after_drain() -> None:
+    initial_id = PlanNodeID("foo")
+    final_id = PlanNodeID("bar")
+    action = PlanAction("baz")
+    arc = PlanArc(initial_id, final_id, action)
+    plan = _two_node_plan(arc)
+    first_id = PlanExecutionID("qux")
+    second_id = PlanExecutionID("quux")
+    driver = SerialDriver()
+    driver.create_execution(first_id, plan)
+    driver.create_execution(second_id, plan)
+    subscription = driver.subscribe_observations(max_pending=2)
+
+    driver.request_action(first_id, action)
+    assert len(subscription.drain()) == 2
+    driver.request_action(second_id, action)
+    assert len(subscription.drain()) == 2
+
+
+def test_observation_subscription_ignores_unsatisfied_trigger() -> None:
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    arc = PlanArc(
+        PlanNodeID("start"),
+        PlanNodeID("finish"),
+        PlanAction("advance"),
+        trigger=PlanTrigger(proposition),
+    )
+    fact = _MutableValue(False)
+    execution_id = PlanExecutionID("worker")
+    driver = SerialDriver()
+    driver.create_execution(
+        execution_id,
+        _two_node_plan(arc),
+        _context_from_fact(proposition, fact),
+    )
+    subscription = driver.subscribe_observations()
+
+    assert driver.poll_triggers().successes == ()
+    assert subscription.drain() == ()
+    fact.value = True
+    assert driver.poll_triggers().successes == (
+        TransitionCompleted(execution_id, arc),
+    )
+    assert subscription.drain() == (TransitionCompleted(execution_id, arc),)
+
+
+def test_observation_subscription_overflow_does_not_affect_others() -> None:
+    initial_id = PlanNodeID("foo")
+    final_id = PlanNodeID("bar")
+    action = PlanAction("baz")
+    arc = PlanArc(initial_id, final_id, action)
+    execution_id = PlanExecutionID("qux")
+    driver = SerialDriver()
+    driver.create_execution(execution_id, _two_node_plan(arc))
+    limited = driver.subscribe_observations(max_pending=1)
+    other = driver.subscribe_observations(max_pending=2)
+
+    driver.request_action(execution_id, action)
+
+    with pytest.raises(ObservationSubscriptionExpiredError):
+        limited.drain()
+    assert len(other.drain()) == 2
+
+
+def test_observation_subscription_overflow_expires() -> None:
+    initial_id = PlanNodeID("foo")
+    final_id = PlanNodeID("bar")
+    action = PlanAction("baz")
+    arc = PlanArc(initial_id, final_id, action)
+    execution_id = PlanExecutionID("qux")
+    driver = SerialDriver()
+    driver.create_execution(execution_id, _two_node_plan(arc))
+    subscription = driver.subscribe_observations(max_pending=1)
+
+    driver.request_action(execution_id, action)
+
+    with pytest.raises(ObservationSubscriptionExpiredError):
+        subscription.drain()
+    subscription.close()
+    with pytest.raises(ObservationSubscriptionExpiredError):
+        subscription.drain()
+
+
+@pytest.mark.parametrize("max_pending", (0, -1))
+def test_observation_subscription_rejects_nonpositive_capacity(
+    max_pending: int,
+) -> None:
+    driver = SerialDriver()
+
+    with pytest.raises(ObservationSubscriptionConfigurationError):
+        driver.subscribe_observations(max_pending=max_pending)
+
+
 def test_poll_advances_one_arc_per_execution() -> None:
     predicate = Predicate("Foo")
     proposition = predicate("bar")
@@ -1131,62 +1258,6 @@ def test_poll_samples_each_execution_once() -> None:
     )
     assert driver.poll_triggers().successes == ()
     assert driver.current_node_id(execution_id) == final_id
-
-
-def test_observation_subscribers_observe_actions_independently() -> None:
-    arc = PlanArc(PlanNodeID("start"), PlanNodeID("finish"), PlanAction("go"))
-    plan = _two_node_plan(arc)
-    first_id = PlanExecutionID("first")
-    second_id = PlanExecutionID("second")
-    driver = SerialDriver()
-    driver.create_execution(first_id, plan)
-    driver.create_execution(second_id, plan)
-    first_subscription = driver.subscribe_observations()
-    second_subscription = driver.subscribe_observations()
-
-    assert driver.request_action(first_id, arc.action) == arc
-    first_observations = (
-        ActionRequested(first_id, arc.action, ActionRequestID(0)),
-        TransitionCompleted(first_id, arc, ActionRequestID(0)),
-    )
-    assert first_subscription.drain() == first_observations
-    assert second_subscription.drain() == first_observations
-
-    assert driver.request_action(second_id, arc.action) == arc
-    second_observations = (
-        ActionRequested(second_id, arc.action, ActionRequestID(1)),
-        TransitionCompleted(second_id, arc, ActionRequestID(1)),
-    )
-    assert first_subscription.drain() == second_observations
-    assert second_subscription.drain() == second_observations
-
-
-def test_observation_subscription_ignores_unsatisfied_trigger() -> None:
-    predicate = Predicate("Foo")
-    proposition = predicate("bar")
-    arc = PlanArc(
-        PlanNodeID("start"),
-        PlanNodeID("finish"),
-        PlanAction("advance"),
-        trigger=PlanTrigger(proposition),
-    )
-    fact = _MutableValue(False)
-    execution_id = PlanExecutionID("worker")
-    driver = SerialDriver()
-    driver.create_execution(
-        execution_id,
-        _two_node_plan(arc),
-        _context_from_fact(proposition, fact),
-    )
-    subscription = driver.subscribe_observations()
-
-    assert driver.poll_triggers().successes == ()
-    assert subscription.drain() == ()
-    fact.value = True
-    assert driver.poll_triggers().successes == (
-        TransitionCompleted(execution_id, arc),
-    )
-    assert subscription.drain() == (TransitionCompleted(execution_id, arc),)
 
 
 def test_request_action_result_reports_defined_inapplicable_action() -> None:

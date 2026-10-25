@@ -25,7 +25,7 @@ from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-25T03:41:46+00:00"
+__date__ = "2026-10-25T16:38:30+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -40,6 +40,8 @@ type DriverObservation = (
     | TransitionCompleted[PlanExecutionID]
 )
 type InputKey = collections.abc.Hashable
+
+DEFAULT_OBSERVATION_BUFFER_SIZE = 1024
 
 
 class PlanExecutionAlreadyExistsError(TripwheelBaseException):
@@ -56,6 +58,16 @@ class DriverOperationInProgressError(TripwheelBaseException):
 
 class AdvancementConfigurationError(ValueError, TripwheelBaseException):
     """Advancement must have a guaranteed finite transition bound."""
+
+
+class ObservationSubscriptionConfigurationError(
+    ValueError, TripwheelBaseException
+):
+    """An observation subscription must have a positive buffer capacity."""
+
+
+class ObservationSubscriptionExpiredError(TripwheelBaseException):
+    """An observation subscription lost buffered records on overflow."""
 
 
 class ExecutionOperationError[IDTYPE](RuntimeError, TripwheelBaseException):
@@ -175,16 +187,28 @@ class PlanExecutionID(Symbol):
 
 
 class ObservationSubscription:
-    """Buffer driver observations in the order in which they occur."""
+    """Buffer driver observations until drained, closed, or expired."""
 
     _driver: "SerialDriver"
     _pending: list[DriverObservation]
+    _max_pending: int
+    _expired: bool
 
-    def __init__(self, driver: "SerialDriver") -> None:
+    def __init__(
+        self,
+        driver: "SerialDriver",
+        max_pending: int = DEFAULT_OBSERVATION_BUFFER_SIZE,
+    ) -> None:
+        if max_pending < 1:
+            raise ObservationSubscriptionConfigurationError(max_pending)
         self._driver = driver
         self._pending = []
+        self._max_pending = max_pending
+        self._expired = False
 
     def drain(self) -> tuple[DriverObservation, ...]:
+        if self._expired:
+            raise ObservationSubscriptionExpiredError()
         observations = tuple(self._pending)
         self._pending.clear()
         return observations
@@ -212,11 +236,6 @@ class SerialDriver:
         self._operation_in_progress = False
         self._observation_subscriptions = set()
         self._next_request_id = 0
-
-    def subscribe_observations(self) -> ObservationSubscription:
-        subscription = ObservationSubscription(self)
-        self._observation_subscriptions.add(subscription)
-        return subscription
 
     def create_execution[TVAL](
         self,
@@ -433,6 +452,13 @@ class SerialDriver:
         )
         return result
 
+    def subscribe_observations(
+        self, *, max_pending: int = DEFAULT_OBSERVATION_BUFFER_SIZE
+    ) -> ObservationSubscription:
+        subscription = ObservationSubscription(self, max_pending)
+        self._observation_subscriptions.add(subscription)
+        return subscription
+
     def _poll_triggered_executions(
         self,
         changed_inputs: collections.abc.Iterable[InputKey] | None,
@@ -528,8 +554,13 @@ class SerialDriver:
         return None
 
     def _record_observation(self, observation: DriverObservation) -> None:
-        for subscription in self._observation_subscriptions:
-            subscription._pending.append(observation)
+        for subscription in tuple(self._observation_subscriptions):
+            if len(subscription._pending) >= subscription._max_pending:
+                subscription._expired = True
+                subscription._pending.clear()
+                subscription.close()
+            else:
+                subscription._pending.append(observation)
 
     def _execution(
         self, execution_id: PlanExecutionID
