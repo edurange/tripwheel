@@ -37,7 +37,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-24T15:58:54+00:00"
+__date__ = "2026-10-25T00:31:22+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -192,7 +192,7 @@ def test_service_readiness_conditions_worker_start() -> None:
 
         observed_results = coordinator.notify_inputs_changed(proposition)
         observed_transitions = observed_results.successes
-        default_handle = DriverHandle(coordinator, DriverID("default"))
+        default_handle = DriverHandle(coordinator.id, DriverID("default"))
         worker_execution_id = PlanExecutionID(worker_id.value)
         worker_reference = (default_handle, worker_execution_id)
         worker_start_arc = worker_definition.plan.arcs[0]

@@ -28,7 +28,7 @@ from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-24T18:00:41+00:00"
+__date__ = "2026-10-25T00:24:43+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -41,6 +41,10 @@ class DriverIDUnavailableError(TripwheelBaseException):
     """A driver identifier is reserved or already registered."""
 
 
+class CoordinatorIDUnavailableError(TripwheelBaseException):
+    """A coordinator identifier has already been allocated."""
+
+
 class DriverAlreadyManagedError(TripwheelBaseException):
     """The same driver instance is already managed by this coordinator."""
 
@@ -50,27 +54,53 @@ class DriverHandleNotFoundError(TripwheelBaseException):
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
+class CoordinatorID(Symbol):
+    pass
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
 class DriverID(Symbol):
     pass
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class DriverHandle:
-    coordinator: "Coordinator"
+    coordinator_id: CoordinatorID
     driver_id: DriverID
 
 
 class Coordinator:
     """Register plan executions and services under one management scope."""
 
+    _next_id_number: typing.ClassVar[int] = 0
+    _allocated_ids: typing.ClassVar[set[CoordinatorID]] = set()
+
+    _id: CoordinatorID
     _drivers: dict[DriverID, SerialDriver]
     _services: dict[CoordinatorKey, Service]
     _next_driver_number: int
 
-    def __init__(self) -> None:
+    def __init__(self, *, coordinator_id: CoordinatorID | None = None) -> None:
+        selected_id = coordinator_id
+        if selected_id is None:
+            while True:
+                selected_id = CoordinatorID(
+                    f"coordinator-{Coordinator._next_id_number}"
+                )
+                Coordinator._next_id_number += 1
+                if selected_id not in Coordinator._allocated_ids:
+                    break
+        if selected_id in Coordinator._allocated_ids:
+            raise CoordinatorIDUnavailableError(selected_id)
+        Coordinator._allocated_ids.add(selected_id)
+        self._id = selected_id
         self._drivers = {}
         self._services = {}
         self._next_driver_number = 0
+
+    @property
+    def id(self) -> CoordinatorID:
+        return self._id
 
     def add_driver(
         self,
@@ -92,7 +122,7 @@ class Coordinator:
             if driver is managed_driver:
                 raise DriverAlreadyManagedError(selected_id)
         self._drivers[selected_id] = driver
-        return DriverHandle(self, selected_id)
+        return DriverHandle(self.id, selected_id)
 
     def add_plan[TVAL](
         self,
@@ -159,7 +189,7 @@ class Coordinator:
     def references(self) -> tuple[CoordinatorKey, ...]:
         references = []
         for driver_id, driver in self._drivers.items():
-            handle = DriverHandle(self, driver_id)
+            handle = DriverHandle(self.id, driver_id)
             for execution_id in driver.execution_ids():
                 references.append((handle, execution_id))
         return tuple(references)
@@ -232,15 +262,16 @@ class Coordinator:
         if selected_handle is None:
             default_id = DriverID("default")
             if default_id in self._drivers:
-                selected_handle = DriverHandle(self, default_id)
+                selected_handle = DriverHandle(self.id, default_id)
             else:
                 selected_handle = self.add_driver(driver_id=default_id)
         return selected_handle, self._driver_for(selected_handle)
 
     def _driver_for(self, handle: DriverHandle) -> SerialDriver:
-        if handle.coordinator is not self:
+        if handle.coordinator_id != self.id:
             raise DriverHandleNotFoundError(
-                f"Driver {handle.driver_id} belongs to another coordinator"
+                f"Driver {handle.driver_id} belongs to coordinator "
+                f"{handle.coordinator_id}, not {self.id}"
             )
         try:
             return self._drivers[handle.driver_id]
@@ -259,7 +290,7 @@ class Coordinator:
         successes = []
         exceptions = []
         for driver_id, driver in self._drivers.items():
-            handle = DriverHandle(self, driver_id)
+            handle = DriverHandle(self.id, driver_id)
             if keys is None:
                 driver_result = driver.poll_triggers(raise_on_exception=False)
             else:

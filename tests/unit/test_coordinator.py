@@ -7,6 +7,8 @@ import pytest
 
 from tripwheel.coordinator import (
     Coordinator,
+    CoordinatorID,
+    CoordinatorIDUnavailableError,
     DriverAlreadyManagedError,
     DriverHandle,
     DriverHandleNotFoundError,
@@ -41,7 +43,7 @@ from tripwheel.util.proposition import LogicalContext, Predicate, Valuation
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-24T18:08:35+00:00"
+__date__ = "2026-10-25T00:34:42+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -68,6 +70,16 @@ def _fail_effect(_effect: PlanEffect) -> None:
     raise OSError("cannot apply")
 
 
+def test_coordinator_accepts_explicit_identity() -> None:
+    explicit_id = CoordinatorID("foo")
+    coordinator = Coordinator(coordinator_id=explicit_id)
+
+    assert coordinator.id == explicit_id
+    del coordinator
+    with pytest.raises(CoordinatorIDUnavailableError):
+        Coordinator(coordinator_id=explicit_id)
+
+
 def test_coordinator_accepts_explicit_service_execution_id() -> None:
     plan, start_arc = _two_node_plan()
     definition = ServiceDefinition(ServiceID("worker"), plan)
@@ -80,7 +92,7 @@ def test_coordinator_accepts_explicit_service_execution_id() -> None:
         definition, execution_id=second_id
     )
 
-    default_handle = DriverHandle(coordinator, DriverID("default"))
+    default_handle = DriverHandle(coordinator.id, DriverID("default"))
     assert first_service is not second_service
     assert coordinator.services() == (first_service, second_service)
     assert coordinator.references() == (
@@ -190,15 +202,22 @@ def test_coordinator_advance_qualifies_transitions_and_stops() -> None:
     assert AdvancementStopCondition.STOP_NODE in stopping_conditions
 
 
+def test_coordinator_allocates_distinct_identities() -> None:
+    first = Coordinator()
+    second = Coordinator()
+
+    assert first.id != second.id
+
+
 def test_coordinator_allocates_driver_handles() -> None:
     coordinator = Coordinator()
     first_handle = coordinator.add_driver()
     second_handle = coordinator.add_driver(driver_id=DriverID("foo"))
     third_handle = coordinator.add_driver()
 
-    assert first_handle == DriverHandle(coordinator, DriverID("driver-0"))
-    assert second_handle == DriverHandle(coordinator, DriverID("foo"))
-    assert third_handle == DriverHandle(coordinator, DriverID("driver-1"))
+    assert first_handle == DriverHandle(coordinator.id, DriverID("driver-0"))
+    assert second_handle == DriverHandle(coordinator.id, DriverID("foo"))
+    assert third_handle == DriverHandle(coordinator.id, DriverID("driver-1"))
     assert first_handle != second_handle
 
 
@@ -212,7 +231,7 @@ def test_coordinator_creates_default_driver_on_first_use() -> None:
     reference = coordinator.add_plan(plan, execution_id=execution_id)
 
     assert reference == (
-        DriverHandle(coordinator, DriverID("default")),
+        DriverHandle(coordinator.id, DriverID("default")),
         execution_id,
     )
     assert DriverID("default") in coordinator._drivers
@@ -231,7 +250,7 @@ def test_coordinator_explicitly_creates_default_driver() -> None:
         SerialDriver, driver_id=DriverID("default")
     )
 
-    assert handle == DriverHandle(coordinator, DriverID("default"))
+    assert handle == DriverHandle(coordinator.id, DriverID("default"))
     assert DriverID("default") in coordinator._drivers
 
     reference = coordinator.add_plan(plan, execution_id=execution_id)
@@ -263,7 +282,7 @@ def test_coordinator_forwards_input_notifications() -> None:
     )
 
     assert reference == (
-        DriverHandle(coordinator, DriverID("default")),
+        DriverHandle(coordinator.id, DriverID("default")),
         execution_id,
     )
     assert coordinator.notify_inputs_changed("unrelated").successes == ()
@@ -348,7 +367,7 @@ def test_coordinator_leaves_duplicate_rejection_to_driver() -> None:
     execution_id = PlanExecutionID(service_id.value)
     coordinator = Coordinator()
     service = coordinator.add_service(definition)
-    default_handle = DriverHandle(coordinator, DriverID("default"))
+    default_handle = DriverHandle(coordinator.id, DriverID("default"))
     service_reference = (default_handle, execution_id)
 
     with pytest.raises(PlanExecutionAlreadyExistsError):
@@ -454,7 +473,7 @@ def test_coordinator_polls_other_drivers_after_exception() -> None:
     exception = exceptions[0]
     assert isinstance(exception, ExecutionOperationError)
     assert exception.execution_id == (
-        DriverHandle(coordinator, DriverID("default")),
+        DriverHandle(coordinator.id, DriverID("default")),
         failed_id,
     )
     execution_id = (successful_driver, successful_id)
@@ -510,15 +529,15 @@ def test_coordinator_polls_shared_driver_once() -> None:
     )
 
 
-def test_coordinator_qualifies_driver_handles_by_instance() -> None:
+def test_coordinator_qualifies_driver_handles_by_identity() -> None:
     first_coordinator = Coordinator()
     second_coordinator = Coordinator()
     first_handle = first_coordinator.add_driver(driver_id=DriverID("foo"))
     second_handle = second_coordinator.add_driver(driver_id=DriverID("foo"))
 
     assert first_handle != second_handle
-    assert first_handle.coordinator is first_coordinator
-    assert second_handle.coordinator is second_coordinator
+    assert first_handle.coordinator_id == first_coordinator.id
+    assert second_handle.coordinator_id == second_coordinator.id
 
 
 def test_coordinator_registers_plan_and_returns_service_directly() -> None:
@@ -534,7 +553,7 @@ def test_coordinator_registers_plan_and_returns_service_directly() -> None:
     plan_reference = coordinator.add_plan(plan, execution_id=plan_execution_id)
     service = coordinator.add_service(definition)
 
-    default_handle = DriverHandle(coordinator, DriverID("default"))
+    default_handle = DriverHandle(coordinator.id, DriverID("default"))
     assert plan_reference == (default_handle, plan_execution_id)
     assert coordinator.references() == (
         plan_reference,
@@ -559,7 +578,7 @@ def test_coordinator_registers_same_execution_id_on_distinct_drivers() -> None:
     )
 
     assert first_reference == (
-        DriverHandle(coordinator, DriverID("default")),
+        DriverHandle(coordinator.id, DriverID("default")),
         execution_id,
     )
     assert second_reference == (other_driver, execution_id)
@@ -623,8 +642,8 @@ def test_coordinator_rejects_reused_driver_instances() -> None:
 def test_coordinator_rejects_unknown_subscription_handles() -> None:
     coordinator = Coordinator()
     other = Coordinator()
-    unknown = DriverHandle(coordinator, DriverID("foo"))
-    foreign = DriverHandle(other, DriverID("foo"))
+    unknown = DriverHandle(coordinator.id, DriverID("foo"))
+    foreign = DriverHandle(other.id, DriverID("foo"))
 
     with pytest.raises(DriverHandleNotFoundError) as captured:
         coordinator.subscribe_observations(unknown)
@@ -689,7 +708,7 @@ def test_coordinator_returns_partial_success_with_exceptions() -> None:
     )
     assert len(result.exceptions) == 1
     assert result.exceptions[0].execution_id == (
-        DriverHandle(coordinator, DriverID("default")),
+        DriverHandle(coordinator.id, DriverID("default")),
         failed_id,
     )
 
@@ -707,6 +726,16 @@ def test_coordinator_service_can_select_another_driver() -> None:
     assert coordinator.services() == (service,)
     assert coordinator.references() == ((alternate_driver, execution_id),)
     assert service.current_node_id() == start_arc.source
+
+
+def test_coordinator_skips_reserved_automatic_identity() -> None:
+    next_number = Coordinator._next_id_number
+    reserved_id = CoordinatorID(f"coordinator-{next_number}")
+    Coordinator(coordinator_id=reserved_id)
+
+    coordinator = Coordinator()
+
+    assert coordinator.id == CoordinatorID(f"coordinator-{next_number + 1}")
 
 
 def test_coordinator_subscribes_before_first_execution() -> None:
