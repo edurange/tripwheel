@@ -35,7 +35,7 @@ from tripwheel.util.proposition import LogicalContext
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-26T03:26:10+00:00"
+__date__ = "2026-10-26T15:01:17+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -263,6 +263,10 @@ class Coordinator:
         )
         return result
 
+    def schedule_inputs_changed(self, *changed_inputs: InputKey) -> None:
+        scheduler = self._require_scheduler()
+        self._admit_input_dependents(scheduler, *changed_inputs)
+
     def references(self) -> tuple[CoordinatorKey, ...]:
         references = []
         for driver_id, driver in self._drivers.items():
@@ -352,12 +356,17 @@ class Coordinator:
                 if isinstance(observation, TransitionCompleted):
                     changed_inputs.append((handle, observation.execution_id))
         if changed_inputs:
-            for driver_id, driver in self._drivers.items():
-                handle = DriverHandle(self.id, driver_id)
-                for execution_id in driver.dependent_execution_ids(
-                    *changed_inputs
-                ):
-                    scheduler._admit((handle, execution_id))
+            self._admit_input_dependents(scheduler, *changed_inputs)
+
+    def _admit_input_dependents(
+        self, scheduler: FIFOScheduler, *changed_inputs: InputKey
+    ) -> None:
+        for driver_id, driver in self._drivers.items():
+            handle = DriverHandle(self.id, driver_id)
+            for execution_id in driver.dependent_execution_ids(
+                *changed_inputs
+            ):
+                scheduler._admit((handle, execution_id))
 
     def _select_driver(
         self, handle: DriverHandle | None

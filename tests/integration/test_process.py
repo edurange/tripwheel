@@ -10,6 +10,7 @@ import sys
 
 import pytest
 
+from tripwheel.coordinator import Coordinator
 from tripwheel.driver import PlanExecutionID, SerialDriver, TransitionCompleted
 from tripwheel.effect import PlanEffectApplicationError
 from tripwheel.execution import Execution, ExecutionAtom
@@ -43,6 +44,7 @@ from tripwheel.realization import (
     RealizationRegistry,
 )
 from tripwheel.runtime import PlanExecution
+from tripwheel.scheduler import FIFOScheduler
 from tripwheel.service import Service, ServiceDefinition, ServiceID
 from tripwheel.util.logic import BOOLEAN_LOGIC
 from tripwheel.util.proposition import (
@@ -54,7 +56,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-23T00:12:39+00:00"
+__date__ = "2026-10-26T15:12:04+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -837,6 +839,68 @@ def test_release_realization_effect_advances_plan() -> None:
     assert execution.apply_action(arc.action) == arc
     assert execution.current_node_id == destination_node_id
     assert registry.lookup(realization_id) is None
+
+
+def test_scheduler_accepts_polled_process_exit_notification() -> None:
+    realization_id = RealizationID("foo")
+    exited_nonzero = Predicate("ExitedNonzero")
+    realization_exited_nonzero = exited_nonzero(realization_id)
+    initial_id = PlanNodeID("bar")
+    final_id = PlanNodeID("baz")
+    action = PlanAction("qux")
+    arc = PlanArc(
+        initial_id,
+        final_id,
+        action,
+        trigger=PlanTrigger(realization_exited_nonzero, TriggerMode.LEVEL),
+    )
+    plan = Plan(
+        nodes=(PlanNode(initial_id), PlanNode(final_id)),
+        arcs=(arc,),
+        initial=initial_id,
+    )
+    registry = RealizationRegistry()
+    command = (
+        PYTHON_EXECUTABLE_PATH,
+        "-c",
+        "import threading; threading.Event().wait()",
+    )
+    managed = ProcessExecution(ProcessExecutionAtom(command))
+    registry.bind(realization_id, managed)
+    return_code_source = ProcessReturnCodeSource(registry, realization_id)
+    source = _NonzeroProcessExitSource(return_code_source)
+    interpretation = FluentInterpretation(
+        {realization_exited_nonzero: source.has_nonzero_exit_code}
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    coordinator = Coordinator(scheduler=FIFOScheduler)
+    plan_reference = coordinator.add_plan(
+        plan,
+        context,
+        execution_id=PlanExecutionID("corge"),
+        input_keys=(realization_exited_nonzero,),
+    )
+
+    try:
+        coordinator.run_scheduled_turn()
+        assert coordinator.scheduled_pending() == ()
+        previous_return_code = return_code_source.poll_return_code()
+        assert previous_return_code is None
+
+        managed.terminate()
+        managed.wait(timeout=5)
+        observed_return_code = return_code_source.poll_return_code()
+        if observed_return_code != previous_return_code:
+            coordinator.schedule_inputs_changed(realization_exited_nonzero)
+
+        assert coordinator.scheduled_pending() == (plan_reference,)
+        turn = coordinator.run_scheduled_turn()
+        assert turn.successes == (TransitionCompleted(plan_reference, arc),)
+    finally:
+        if managed.is_running():
+            managed.kill()
+        managed.wait(timeout=5)
+        registry.release(realization_id)
 
 
 def test_service_accepts_expected_shutdown_exit() -> None:

@@ -40,7 +40,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-26T04:19:11+00:00"
+__date__ = "2026-10-26T15:17:00+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -73,6 +73,45 @@ def _fail_effect(_effect: PlanEffect) -> None:
 
 def _fail_destination_baseline() -> bool:
     raise OSError("baseline unavailable")
+
+
+def test_scheduler_admits_external_input_changes() -> None:
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    initial_id = PlanNodeID("baz")
+    final_id = PlanNodeID("qux")
+    action = PlanAction("quux")
+    arc = PlanArc(
+        initial_id,
+        final_id,
+        action,
+        trigger=PlanTrigger(proposition, TriggerMode.LEVEL),
+    )
+    plan = Plan(
+        nodes=(PlanNode(initial_id), PlanNode(final_id)),
+        arcs=(arc,),
+        initial=initial_id,
+    )
+    fact = _MutableValue(False)
+    context = LogicalContext(
+        BOOLEAN_LOGIC, FluentInterpretation({proposition: fact.read})
+    )
+    coordinator = Coordinator(scheduler=FIFOScheduler)
+    plan_reference = coordinator.add_plan(
+        plan,
+        context,
+        execution_id=PlanExecutionID("corge"),
+        input_keys=(proposition,),
+    )
+    coordinator.run_scheduled_turn()
+    assert coordinator.scheduled_pending() == ()
+
+    fact.value = True
+    coordinator.schedule_inputs_changed(proposition)
+
+    assert coordinator.scheduled_pending() == (plan_reference,)
+    turn = coordinator.run_scheduled_turn()
+    assert turn.successes == (TransitionCompleted(plan_reference, arc),)
 
 
 def test_scheduler_admits_executions_without_eager_progression() -> None:
@@ -419,6 +458,8 @@ def test_scheduler_rejects_operations_when_not_configured() -> None:
         coordinator.scheduled_pending()
     with pytest.raises(SchedulingNotConfiguredError):
         coordinator.run_scheduled_turn()
+    with pytest.raises(SchedulingNotConfiguredError):
+        coordinator.schedule_inputs_changed()
 
 
 def test_scheduler_requires_positive_turn_budget() -> None:
