@@ -26,6 +26,7 @@ from tripwheel.realization import (
     RealizationID,
     RealizationRegistry,
 )
+from tripwheel.scheduler import FIFOScheduler
 from tripwheel.service import Service, ServiceDefinition, ServiceID
 from tripwheel.util.logic import BOOLEAN_LOGIC
 from tripwheel.util.proposition import (
@@ -37,7 +38,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-25T00:31:22+00:00"
+__date__ = "2026-10-26T03:25:49+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -145,6 +146,62 @@ def test_application_composes_required_and_selected_services() -> None:
                 execution.kill()
             execution.wait(timeout=5)
             registry.release(worker_realization_id)
+
+
+def test_scheduler_propagates_service_transition_across_drivers() -> None:
+    source_id = ServiceID("foo")
+    source_initial_id = PlanNodeID("bar")
+    source_final_id = PlanNodeID("baz")
+    source_action = PlanAction("qux")
+    source_arc = PlanArc(source_initial_id, source_final_id, source_action)
+    source_plan = Plan(
+        nodes=(PlanNode(source_initial_id), PlanNode(source_final_id)),
+        arcs=(source_arc,),
+        initial=source_initial_id,
+    )
+    source_definition = ServiceDefinition(
+        source_id, source_plan, controls=(source_action,)
+    )
+    predicate = Predicate("Quux")
+    proposition = predicate("corge")
+    dependent_initial_id = PlanNodeID("grault")
+    dependent_final_id = PlanNodeID("garply")
+    dependent_arc = PlanArc(
+        dependent_initial_id,
+        dependent_final_id,
+        PlanAction("waldo"),
+        trigger=PlanTrigger(proposition),
+    )
+    dependent_plan = Plan(
+        nodes=(PlanNode(dependent_initial_id), PlanNode(dependent_final_id)),
+        arcs=(dependent_arc,),
+        initial=dependent_initial_id,
+    )
+    coordinator = Coordinator(scheduler=FIFOScheduler)
+    source_driver = coordinator.add_driver()
+    dependent_driver = coordinator.add_driver()
+    source = coordinator.add_service(source_definition, driver=source_driver)
+    source_reference = (source_driver, PlanExecutionID(source_id.value))
+    node_source = _ServiceNodeSource(source, source_final_id)
+    interpretation = FluentInterpretation({proposition: node_source.read})
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    dependent_reference = coordinator.add_plan(
+        dependent_plan,
+        context,
+        execution_id=PlanExecutionID("fred"),
+        driver=dependent_driver,
+        input_keys=(source_reference,),
+    )
+    coordinator.run_scheduled_turn(max_evaluations=2)
+
+    assert coordinator.scheduled_pending() == ()
+
+    source.request_control(source_action)
+    assert dependent_reference in coordinator.scheduled_pending()
+    turn = coordinator.run_scheduled_turn(max_evaluations=2)
+    assert turn.successes == (
+        TransitionCompleted(dependent_reference, dependent_arc),
+    )
 
 
 def test_service_readiness_conditions_worker_start() -> None:

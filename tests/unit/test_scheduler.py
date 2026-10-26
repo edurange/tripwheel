@@ -12,6 +12,7 @@ from tripwheel.coordinator import (
     SchedulingTurnResult,
 )
 from tripwheel.driver import (
+    ActionRequestID,
     CoordinationExceptionsError,
     CoordinationResult,
     PlanExecutionID,
@@ -25,6 +26,7 @@ from tripwheel.plan import (
     PlanNode,
     PlanNodeID,
     PlanTrigger,
+    TriggerMode,
 )
 from tripwheel.scheduler import FIFOScheduler
 from tripwheel.service import ServiceDefinition, ServiceID
@@ -38,7 +40,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-25T04:07:34+00:00"
+__date__ = "2026-10-26T04:19:11+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -69,6 +71,10 @@ def _fail_effect(_effect: PlanEffect) -> None:
     raise OSError("cannot apply")
 
 
+def _fail_destination_baseline() -> bool:
+    raise OSError("baseline unavailable")
+
+
 def test_scheduler_admits_executions_without_eager_progression() -> None:
     first_id = PlanNodeID("foo")
     final_id = PlanNodeID("bar")
@@ -78,7 +84,7 @@ def test_scheduler_admits_executions_without_eager_progression() -> None:
         arcs=(arc,),
         initial=first_id,
     )
-    coordinator = Coordinator(scheduler_factory=FIFOScheduler)
+    coordinator = Coordinator(scheduler=FIFOScheduler)
     reference = coordinator.add_plan(plan, execution_id=PlanExecutionID("qux"))
 
     assert coordinator.scheduled_pending() == (reference,)
@@ -111,7 +117,7 @@ def test_scheduler_continues_after_service_control() -> None:
     definition = ServiceDefinition(
         ServiceID("garply"), plan, controls=(action,)
     )
-    coordinator = Coordinator(scheduler_factory=FIFOScheduler)
+    coordinator = Coordinator(scheduler=FIFOScheduler)
     service = coordinator.add_service(definition, context)
     reference = coordinator.references()[0]
     coordinator.run_scheduled_turn()
@@ -134,7 +140,7 @@ def test_scheduler_discards_pending_work_after_external_failure() -> None:
         arcs=(arc,),
         initial=first_id,
     )
-    coordinator = Coordinator(scheduler_factory=FIFOScheduler)
+    coordinator = Coordinator(scheduler=FIFOScheduler)
     reference = coordinator.add_plan(
         plan, execution_id=PlanExecutionID("qux"), apply_effect=_fail_effect
     )
@@ -168,7 +174,7 @@ def test_scheduler_distributes_progress_across_drivers() -> None:
         initial=first_id,
     )
     context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
-    coordinator = Coordinator(scheduler_factory=FIFOScheduler)
+    coordinator = Coordinator(scheduler=FIFOScheduler)
     execution_id = PlanExecutionID("grault")
     first_reference = coordinator.add_plan(
         plan, context, execution_id=execution_id
@@ -204,6 +210,28 @@ def test_scheduler_distributes_progress_across_drivers() -> None:
     )
 
 
+def test_scheduler_does_not_admit_unrelated_execution_on_transition() -> None:
+    initial_id = PlanNodeID("foo")
+    final_id = PlanNodeID("bar")
+    action = PlanAction("baz")
+    arc = PlanArc(initial_id, final_id, action)
+    plan = Plan(
+        nodes=(PlanNode(initial_id), PlanNode(final_id)),
+        arcs=(arc,),
+        initial=initial_id,
+    )
+    coordinator = Coordinator(scheduler=FIFOScheduler)
+    source = coordinator.add_plan(plan, execution_id=PlanExecutionID("qux"))
+    unrelated = coordinator.add_plan(
+        plan, execution_id=PlanExecutionID("quux")
+    )
+    coordinator.run_scheduled_turn(max_evaluations=2)
+
+    coordinator.request_action(source, action)
+
+    assert unrelated not in coordinator.scheduled_pending()
+
+
 def test_scheduler_does_not_retry_failed_effects() -> None:
     predicate = Predicate("Foo")
     proposition = predicate("bar")
@@ -222,7 +250,7 @@ def test_scheduler_does_not_retry_failed_effects() -> None:
         initial=first_id,
     )
     context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
-    coordinator = Coordinator(scheduler_factory=FIFOScheduler)
+    coordinator = Coordinator(scheduler=FIFOScheduler)
     reference = coordinator.add_plan(
         plan,
         context,
@@ -260,7 +288,7 @@ def test_scheduler_nested_turn_does_not_consume_pending_work() -> None:
         initial=initial_id,
     )
     context = LogicalContext(BOOLEAN_LOGIC, Valuation({proposition: True}))
-    coordinator = Coordinator(scheduler_factory=FIFOScheduler)
+    coordinator = Coordinator(scheduler=FIFOScheduler)
     nested = _NestedTurnRequest(coordinator)
     first = coordinator.add_plan(
         plan,
@@ -309,7 +337,7 @@ def test_scheduler_preserves_eager_input_notifications() -> None:
     context = LogicalContext(
         BOOLEAN_LOGIC, FluentInterpretation({proposition: fact.read})
     )
-    coordinator = Coordinator(scheduler_factory=FIFOScheduler)
+    coordinator = Coordinator(scheduler=FIFOScheduler)
     reference = coordinator.add_plan(
         plan,
         context,
@@ -331,6 +359,59 @@ def test_scheduler_preserves_eager_input_notifications() -> None:
     )
 
 
+def test_scheduler_propagates_committed_transition_after_error() -> None:
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    initial_id = PlanNodeID("baz")
+    intermediate_id = PlanNodeID("qux")
+    final_id = PlanNodeID("quux")
+    action = PlanAction("corge")
+    first_arc = PlanArc(initial_id, intermediate_id, action)
+    second_arc = PlanArc(
+        intermediate_id,
+        final_id,
+        PlanAction("grault"),
+        trigger=PlanTrigger(proposition, TriggerMode.POLLED_EDGE),
+    )
+    plan = Plan(
+        nodes=(
+            PlanNode(initial_id),
+            PlanNode(intermediate_id),
+            PlanNode(final_id),
+        ),
+        arcs=(first_arc, second_arc),
+        initial=initial_id,
+    )
+    interpretation = FluentInterpretation(
+        {proposition: _fail_destination_baseline}
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    coordinator = Coordinator(scheduler=FIFOScheduler)
+    source_reference = coordinator.add_plan(
+        plan, context, execution_id=PlanExecutionID("garply")
+    )
+    dependent_node_id = PlanNodeID("waldo")
+    dependent_plan = Plan(
+        nodes=(PlanNode(dependent_node_id),),
+        arcs=(),
+        initial=dependent_node_id,
+    )
+    dependent = coordinator.add_plan(
+        dependent_plan,
+        execution_id=PlanExecutionID("fred"),
+        input_keys=(source_reference,),
+    )
+    coordinator.run_scheduled_turn(max_evaluations=2)
+
+    result = coordinator.request_action_result(source_reference, action)
+
+    assert result.successes == (
+        TransitionCompleted(source_reference, first_arc, ActionRequestID(0)),
+    )
+    assert len(result.exceptions) == 1
+    assert dependent in coordinator.scheduled_pending()
+
+
 def test_scheduler_rejects_operations_when_not_configured() -> None:
     coordinator = Coordinator()
 
@@ -341,7 +422,7 @@ def test_scheduler_rejects_operations_when_not_configured() -> None:
 
 
 def test_scheduler_requires_positive_turn_budget() -> None:
-    coordinator = Coordinator(scheduler_factory=FIFOScheduler)
+    coordinator = Coordinator(scheduler=FIFOScheduler)
 
     with pytest.raises(SchedulingConfigurationError):
         coordinator.run_scheduled_turn(max_evaluations=0)

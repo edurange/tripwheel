@@ -35,7 +35,7 @@ from tripwheel.util.proposition import LogicalContext
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-25T16:39:43+00:00"
+__date__ = "2026-10-26T03:26:10+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -81,19 +81,18 @@ class Coordinator:
     _services: dict[CoordinatorKey, Service]
     _next_driver_number: int
     _scheduler: FIFOScheduler | None
+    _input_change_subscriptions: dict[DriverHandle, ObservationSubscription]
     _scheduled_turn_in_progress: bool
 
     def __init__(
         self,
         *,
         coordinator_id: CoordinatorID | None = None,
-        scheduler_factory: (
-            collections.abc.Callable[[], FIFOScheduler] | None
-        ) = None,
+        scheduler: collections.abc.Callable[[], FIFOScheduler] | None = None,
     ) -> None:
-        scheduler = None
-        if scheduler_factory is not None:
-            scheduler = scheduler_factory()
+        scheduler_instance = None
+        if scheduler is not None:
+            scheduler_instance = scheduler()
         selected_id = coordinator_id
         if selected_id is None:
             while True:
@@ -110,7 +109,8 @@ class Coordinator:
         self._drivers = {}
         self._services = {}
         self._next_driver_number = 0
-        self._scheduler = scheduler
+        self._scheduler = scheduler_instance
+        self._input_change_subscriptions = {}
         self._scheduled_turn_in_progress = False
 
     @property
@@ -139,6 +139,9 @@ class Coordinator:
         self._drivers[selected_id] = driver
         handle = DriverHandle(self.id, selected_id)
         if self._scheduler is not None:
+            self._input_change_subscriptions[handle] = (
+                driver.subscribe_observations()
+            )
             self._scheduler._watch_driver(
                 handle, driver.subscribe_observations()
             )
@@ -200,7 +203,9 @@ class Coordinator:
         return service
 
     def scheduled_pending(self) -> tuple[CoordinatorKey, ...]:
-        return self._require_scheduler().pending()
+        scheduler = self._require_scheduler()
+        self._admit_execution_dependents(scheduler)
+        return scheduler.pending()
 
     def run_scheduled_turn(
         self, *, max_evaluations: int = 1, raise_on_exception: bool = True
@@ -219,6 +224,7 @@ class Coordinator:
             failures = []
             exceptions = []
             for _ in range(max_evaluations):
+                self._admit_execution_dependents(scheduler)
                 reference = scheduler._next_pending()
                 if reference is None:
                     break
@@ -338,6 +344,20 @@ class Coordinator:
                 f"Coordinator {self.id.value} has no configured scheduler"
             )
         return self._scheduler
+
+    def _admit_execution_dependents(self, scheduler: FIFOScheduler) -> None:
+        changed_inputs = []
+        for handle, subscription in self._input_change_subscriptions.items():
+            for observation in subscription.drain():
+                if isinstance(observation, TransitionCompleted):
+                    changed_inputs.append((handle, observation.execution_id))
+        if changed_inputs:
+            for driver_id, driver in self._drivers.items():
+                handle = DriverHandle(self.id, driver_id)
+                for execution_id in driver.dependent_execution_ids(
+                    *changed_inputs
+                ):
+                    scheduler._admit((handle, execution_id))
 
     def _select_driver(
         self, handle: DriverHandle | None

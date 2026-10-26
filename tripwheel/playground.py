@@ -61,7 +61,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-25T01:38:03+00:00"
+__date__ = "2026-10-26T03:26:23+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -153,7 +153,7 @@ def demo_coordinator_requeues_scheduled_progress_behind_waiting_work() -> None:
         initial=first_node_id,
     )
     context = LogicalContext(BOOLEAN_LOGIC, EMPTY_VALUATION)
-    coordinator = Coordinator(scheduler_factory=FIFOScheduler)
+    coordinator = Coordinator(scheduler=FIFOScheduler)
     first_reference = coordinator.add_plan(
         plan, context, execution_id=PlanExecutionID("qux")
     )
