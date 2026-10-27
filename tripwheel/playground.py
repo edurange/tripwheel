@@ -9,6 +9,7 @@ import time
 from tripwheel.coordinator import Coordinator
 from tripwheel.driver import (
     AdvancementStopCondition,
+    ObservationSubscriptionExpiredError,
     PlanExecutionID,
     SerialDriver,
     TransitionCompleted,
@@ -39,6 +40,7 @@ from tripwheel.realization import (
     RealizationID,
     RealizationRegistry,
 )
+from tripwheel.runner import CoordinatorRunner, InputPoller
 from tripwheel.runtime import PlanExecution
 from tripwheel.scheduler import FIFOScheduler
 from tripwheel.service import (
@@ -61,16 +63,20 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-26T03:26:23+00:00"
+__date__ = "2026-10-27T01:49:59+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
 
 
 PYTHON_EXECUTABLE_PATH = sys.executable
+MAX_DEMONSTRATION_CYCLES = 12
 
 
 class _IntermittentValue:
+    value: bool
+    available: bool
+
     def __init__(self, value: bool) -> None:
         self.value = value
         self.available = True
@@ -82,11 +88,39 @@ class _IntermittentValue:
 
 
 class _MutableValue:
+    value: bool
+
     def __init__(self, value: bool) -> None:
         self.value = value
 
     def read(self) -> bool:
         return self.value
+
+
+class _RunnerInputChangeSimulation:
+    mutable_value: _MutableValue
+    service: Service
+    destination_node_id: PlanNodeID
+    checks: int
+
+    def __init__(
+        self,
+        mutable_value: _MutableValue,
+        service: Service,
+        destination_node_id: PlanNodeID,
+    ) -> None:
+        self.mutable_value = mutable_value
+        self.service = service
+        self.destination_node_id = destination_node_id
+        self.checks = 0
+
+    def change_during_idle(self, _idle_interval: float) -> None:
+        self.mutable_value.value = True
+
+    def stop_requested(self) -> bool:
+        self.checks += 1
+        reached = self.service.current_node_id() == self.destination_node_id
+        return reached or self.checks >= MAX_DEMONSTRATION_CYCLES
 
 
 def demo_coordinator_polls_executions_on_multiple_drivers() -> None:
@@ -137,6 +171,126 @@ def demo_coordinator_polls_executions_on_multiple_drivers() -> None:
     print("\n")
 
 
+def demo_coordinator_queues_changed_external_input() -> None:
+    print("Demo: Coordinator queues changed input without advancing service")
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    mutable_value = _MutableValue(False)
+    interpretation = FluentInterpretation({proposition: mutable_value.read})
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    initial_node_id = PlanNodeID("baz")
+    destination_node_id = PlanNodeID("qux")
+    action = PlanAction("quux")
+    trigger = PlanTrigger(proposition, TriggerMode.LEVEL)
+    arc = PlanArc(
+        initial_node_id, destination_node_id, action, trigger=trigger
+    )
+    plan = Plan(
+        nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
+        arcs=(arc,),
+        initial=initial_node_id,
+    )
+    service_id = ServiceID("corge")
+    definition = ServiceDefinition(service_id, plan)
+    coordinator = Coordinator(scheduler=FIFOScheduler)
+    driver = coordinator.add_driver()
+    service = coordinator.add_service(
+        definition, context, driver=driver, input_keys=(proposition,)
+    )
+    execution_reference = (driver, PlanExecutionID(service_id.value))
+    coordinator.run_scheduled_turn()
+
+    mutable_value.value = True
+    coordinator.schedule_inputs_changed(proposition)
+    observed_pending = coordinator.scheduled_pending()
+    observed_node_id = service.current_node_id()
+    expected_pending = (execution_reference,)
+
+    print(f"{observed_pending=}")
+    print(f"{expected_pending=}")
+    pending_success = observed_pending == expected_pending
+    eq_string = "=="
+    if not pending_success:
+        eq_string = "!="
+    print("observed_pending " + eq_string + " expected_pending")
+
+    print(f"{initial_node_id=}")
+    print(f"{observed_node_id=}")
+    state_success = observed_node_id == initial_node_id
+    eq_string = "=="
+    if not state_success:
+        eq_string = "!="
+    print("observed_node_id " + eq_string + " initial_node_id")
+
+    success = pending_success and state_success
+    print(f"({type(coordinator).__name__}): ", end="")
+    if success:
+        print("Changed input queued the service without advancing its plan")
+    else:
+        print("Changed input was not deferred as expected")
+    print()
+
+
+def demo_coordinator_queues_cross_driver_dependent_after_transition() -> None:
+    print("Demo: Coordinator queues a registered execution on another driver")
+    initial_node_id = PlanNodeID("foo")
+    destination_node_id = PlanNodeID("bar")
+    action = PlanAction("baz")
+    canonical_arc = PlanArc(initial_node_id, destination_node_id, action)
+    plan = Plan(
+        nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
+        arcs=(canonical_arc,),
+        initial=initial_node_id,
+    )
+    coordinator = Coordinator(scheduler=FIFOScheduler)
+    source_driver = coordinator.add_driver()
+    dependent_driver = coordinator.add_driver()
+    service_id = ServiceID("qux")
+    definition = ServiceDefinition(service_id, plan, controls=(action,))
+    source_service = coordinator.add_service(definition, driver=source_driver)
+    source_reference = (source_driver, PlanExecutionID(service_id.value))
+    dependent_node_id = PlanNodeID("quux")
+    dependent_plan = Plan(
+        nodes=(PlanNode(dependent_node_id),),
+        arcs=(),
+        initial=dependent_node_id,
+    )
+    execution_reference = coordinator.add_plan(
+        dependent_plan,
+        execution_id=PlanExecutionID("corge"),
+        driver=dependent_driver,
+        input_keys=(source_reference,),
+    )
+    coordinator.run_scheduled_turn(max_evaluations=2)
+
+    observed_arc = source_service.request_control(action)
+    observed_references = coordinator.scheduled_pending()
+
+    print(f"{observed_arc=}")
+    print(f"{canonical_arc=}")
+    transition_success = observed_arc == canonical_arc
+    eq_string = "=="
+    if not transition_success:
+        eq_string = "!="
+    print("observed_arc " + eq_string + " canonical_arc")
+
+    print(f"{execution_reference=}")
+    print(f"{observed_references=}")
+    admission_success = execution_reference in observed_references
+    membership_string = "in"
+    if not admission_success:
+        membership_string = "not in"
+    print("execution_reference " + membership_string + " observed_references")
+
+    success = transition_success and admission_success
+    print(f"({type(coordinator).__name__}): ", end="")
+    if success:
+        print("Source transition queued registered execution on other driver")
+    else:
+        print("Source transition did not queue the registered execution")
+    print()
+
+
 def demo_coordinator_requeues_scheduled_progress_behind_waiting_work() -> None:
     print("Demo: Coordinator requeues scheduled progress behind waiting work")
     first_node_id = PlanNodeID("foo")
@@ -181,6 +335,61 @@ def demo_coordinator_requeues_scheduled_progress_behind_waiting_work() -> None:
     print()
 
 
+def demo_coordinator_runner_advances_after_external_change() -> None:
+    print("Demo: CoordinatorRunner advances a service after an input changes")
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    value = _MutableValue(False)
+    polled_inputs = {proposition: value.read}
+    context = LogicalContext(
+        BOOLEAN_LOGIC, FluentInterpretation(polled_inputs)
+    )
+    initial_node_id = PlanNodeID("baz")
+    destination_node_id = PlanNodeID("qux")
+    action = PlanAction("quux")
+    arc = PlanArc(
+        initial_node_id,
+        destination_node_id,
+        action,
+        trigger=PlanTrigger(proposition, TriggerMode.LEVEL),
+    )
+    plan = Plan(
+        nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
+        arcs=(arc,),
+        initial=initial_node_id,
+    )
+    definition = ServiceDefinition(ServiceID("corge"), plan)
+    coordinator = Coordinator(scheduler=FIFOScheduler)
+    service = coordinator.add_service(
+        definition, context, input_keys=(proposition,)
+    )
+    poller = InputPoller(polled_inputs)
+    simulation = _RunnerInputChangeSimulation(
+        value, service, destination_node_id
+    )
+    runner = CoordinatorRunner(
+        coordinator, poller.poll, wait=simulation.change_during_idle
+    )
+
+    runner.run(simulation.stop_requested, idle_interval=0.001)
+    observed_node_id = service.current_node_id()
+
+    print(f"{observed_node_id=}")
+    print(f"{destination_node_id=}")
+    success = observed_node_id == destination_node_id
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_node_id " + eq_string + " destination_node_id")
+
+    print(f"({type(runner).__name__}): ", end="")
+    if success:
+        print("Runner detected the input change and advanced the service")
+    else:
+        print("Runner did not advance the service to its destination")
+    print()
+
+
 def demo_fluent_interpretation_reflects_changed_source_value() -> None:
     print("Demo: FluentInterpretation reflects a changed source value")
     predicate = Predicate("Foo")
@@ -217,6 +426,46 @@ def demo_fluent_interpretation_reflects_changed_source_value() -> None:
         print("Re-evaluation reflects the changed source value")
     else:
         print("Re-evaluation did not reflect the changed source value")
+    print()
+
+
+def demo_input_poller_reports_changed_sample() -> None:
+    print("Demo: InputPoller establishes baseline and reports changed sample")
+    predicate = Predicate("Foo")
+    proposition = predicate("bar")
+    mutable_value = _MutableValue(False)
+    poller = InputPoller({proposition: mutable_value.read})
+
+    expected_initial_changes = ()
+    observed_initial_changes = poller.poll()
+    mutable_value.value = True
+    expected_changes = (proposition,)
+    observed_changes = poller.poll()
+
+    print(f"{observed_initial_changes=}")
+    print(f"{expected_initial_changes=}")
+    initial_success = observed_initial_changes == expected_initial_changes
+    eq_string = "=="
+    if not initial_success:
+        eq_string = "!="
+    print(
+        "observed_initial_changes " + eq_string + " expected_initial_changes"
+    )
+
+    print(f"{observed_changes=}")
+    print(f"{expected_changes=}")
+    changed_success = observed_changes == expected_changes
+    eq_string = "=="
+    if not changed_success:
+        eq_string = "!="
+    print("observed_changes " + eq_string + " expected_changes")
+
+    success = initial_success and changed_success
+    print(f"({type(poller).__name__}): ", end="")
+    if success:
+        print("Initial sample established baseline; sample reported its key")
+    else:
+        print("Input sampling did not establish or report expected changes")
     print()
 
 
@@ -296,6 +545,50 @@ def demo_logical_context_evaluates_disjunction_with_true_operand() -> None:
         print("Disjunction with a true operand evaluates to true")
     else:
         print("Disjunction with a true operand did not evaluate to true")
+    print()
+
+
+def demo_observation_subscription_expires_on_overflow() -> None:
+    print("Demo: Observation subscription reports buffer overflow on drain")
+    initial_node_id = PlanNodeID("foo")
+    destination_node_id = PlanNodeID("bar")
+    action = PlanAction("baz")
+    arc = PlanArc(initial_node_id, destination_node_id, action)
+    plan = Plan(
+        nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
+        arcs=(arc,),
+        initial=initial_node_id,
+    )
+    execution_id = PlanExecutionID("qux")
+    driver = SerialDriver()
+    driver.create_execution(execution_id, plan)
+    subscription = driver.subscribe_observations(max_pending=1)
+
+    driver.request_action(execution_id, action)
+    observed_error = None
+    try:
+        subscription.drain()
+    except ObservationSubscriptionExpiredError as error:
+        observed_error = error
+
+    expected_error_type = ObservationSubscriptionExpiredError.__name__
+    observed_error_type = None
+    if observed_error:
+        observed_error_type = type(observed_error).__name__
+
+    print(f"{observed_error_type=}")
+    print(f"{expected_error_type=}")
+    success = isinstance(observed_error, ObservationSubscriptionExpiredError)
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_error_type " + eq_string + " expected_error_type")
+
+    print(f"({type(subscription).__name__}): ", end="")
+    if success:
+        print("Overflow expired subscription instead of growing unbounded")
+    else:
+        print("Buffer overflow was not reported as subscription expiration")
     print()
 
 
@@ -1348,11 +1641,16 @@ def demo_service_reports_overlapping_state_labels() -> None:
 
 if __name__ == "__main__":
     demo_coordinator_polls_executions_on_multiple_drivers()
+    demo_coordinator_queues_changed_external_input()
+    demo_coordinator_queues_cross_driver_dependent_after_transition()
     demo_coordinator_requeues_scheduled_progress_behind_waiting_work()
+    demo_coordinator_runner_advances_after_external_change()
     demo_fluent_interpretation_reflects_changed_source_value()
+    demo_input_poller_reports_changed_sample()
     demo_logical_context_evaluates_assigned_atomic_proposition()
     demo_logical_context_evaluates_conjunction_with_false_operand()
     demo_logical_context_evaluates_disjunction_with_true_operand()
+    demo_observation_subscription_expires_on_overflow()
     demo_plan_execution_advances_on_polled_rising_edge()
     demo_plan_execution_advances_on_satisfied_level_trigger()
     demo_plan_execution_advances_to_action_destination_node()
