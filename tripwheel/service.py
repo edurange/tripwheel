@@ -17,7 +17,7 @@ from tripwheel.util.symbol import Symbol
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-21T17:17:45+00:00"
+__date__ = "2026-10-27T03:24:36+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -94,6 +94,9 @@ class Service:
 
     def current_node_id(self) -> PlanNodeID:
         return self._driver.current_node_id(self._execution_id)
+
+    def is_terminal(self) -> bool:
+        return self._driver.is_terminal(self._execution_id)
 
     def state_labels(self) -> tuple[ServiceStateLabel, ...]:
         node_id = self.current_node_id()

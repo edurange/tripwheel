@@ -112,6 +112,10 @@ Requirements involving a service are intended to use the same proposition and pl
 
 A service identity is likewise independent of the mechanism that realizes or communicates with that service. A service need not have a process identity, message-bus identity, network address, or other realization-specific identity, even when an application convention chooses to associate those identities with one another.
 
+The terminality of a managed service can be inspected with `Service.is_terminal()`, which reports whether its plan execution occupies one of the plan's explicitly declared terminal nodes. Terminality is a structural fact about the plan, not by itself proof of successful process exit or cleanup. A shutdown plan can interpret other services' terminality as logical propositions and register those executions' coordinator-qualified references as input keys. The coordinator can then reevaluate a shared service's final shutdown transition as its dependents finish, without treating a stop request as immediate shutdown completion. A conjunction can express a requirement that multiple dependent services finish before shared infrastructure is withdrawn.
+
+A plan may also respond to an externally supplied deadline observation with an escalation effect, while waiting for a separate confirmation of the enforced termination before permitting shared infrastructure to stop. `tripwheel` supports expressing and progressing these policies, but does not automatically discover dependencies, enforce timeouts, force processes to exit, or guarantee successful termination. The containing application supplies the relevant plans, observations, and enforcement mechanisms.
+
 ## License
 
 tripwheel is released under the MIT License. See `LICENSE` for details.

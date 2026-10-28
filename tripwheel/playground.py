@@ -63,7 +63,7 @@ from tripwheel.util.proposition import (
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-27T01:49:59+00:00"
+__date__ = "2026-10-27T20:03:58+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -173,15 +173,16 @@ def demo_coordinator_polls_executions_on_multiple_drivers() -> None:
 
 def demo_coordinator_queues_changed_external_input() -> None:
     print("Demo: Coordinator queues changed input without advancing service")
-    predicate = Predicate("Foo")
-    proposition = predicate("bar")
-    mutable_value = _MutableValue(False)
-    interpretation = FluentInterpretation({proposition: mutable_value.read})
+    service_id = ServiceID("worker")
+    is_ready_predicate = Predicate("Ready")
+    worker_is_ready = is_ready_predicate(service_id)
+    readiness = _MutableValue(False)
+    interpretation = FluentInterpretation({worker_is_ready: readiness.read})
     context = LogicalContext(BOOLEAN_LOGIC, interpretation)
     initial_node_id = PlanNodeID("baz")
     destination_node_id = PlanNodeID("qux")
     action = PlanAction("quux")
-    trigger = PlanTrigger(proposition, TriggerMode.LEVEL)
+    trigger = PlanTrigger(worker_is_ready, TriggerMode.LEVEL)
     arc = PlanArc(
         initial_node_id, destination_node_id, action, trigger=trigger
     )
@@ -190,18 +191,17 @@ def demo_coordinator_queues_changed_external_input() -> None:
         arcs=(arc,),
         initial=initial_node_id,
     )
-    service_id = ServiceID("corge")
     definition = ServiceDefinition(service_id, plan)
     coordinator = Coordinator(scheduler=FIFOScheduler)
     driver = coordinator.add_driver()
     service = coordinator.add_service(
-        definition, context, driver=driver, input_keys=(proposition,)
+        definition, context, driver=driver, input_keys=(worker_is_ready,)
     )
     execution_reference = (driver, PlanExecutionID(service_id.value))
     coordinator.run_scheduled_turn()
 
-    mutable_value.value = True
-    coordinator.schedule_inputs_changed(proposition)
+    readiness.value = True
+    coordinator.schedule_inputs_changed(worker_is_ready)
     observed_pending = coordinator.scheduled_pending()
     observed_node_id = service.current_node_id()
     expected_pending = (execution_reference,)
@@ -337,10 +337,11 @@ def demo_coordinator_requeues_scheduled_progress_behind_waiting_work() -> None:
 
 def demo_coordinator_runner_advances_after_external_change() -> None:
     print("Demo: CoordinatorRunner advances a service after an input changes")
-    predicate = Predicate("Foo")
-    proposition = predicate("bar")
-    value = _MutableValue(False)
-    polled_inputs = {proposition: value.read}
+    service_id = ServiceID("worker")
+    is_ready_predicate = Predicate("Ready")
+    worker_is_ready = is_ready_predicate(service_id)
+    readiness = _MutableValue(False)
+    polled_inputs = {worker_is_ready: readiness.read}
     context = LogicalContext(
         BOOLEAN_LOGIC, FluentInterpretation(polled_inputs)
     )
@@ -351,21 +352,21 @@ def demo_coordinator_runner_advances_after_external_change() -> None:
         initial_node_id,
         destination_node_id,
         action,
-        trigger=PlanTrigger(proposition, TriggerMode.LEVEL),
+        trigger=PlanTrigger(worker_is_ready, TriggerMode.LEVEL),
     )
     plan = Plan(
         nodes=(PlanNode(initial_node_id), PlanNode(destination_node_id)),
         arcs=(arc,),
         initial=initial_node_id,
     )
-    definition = ServiceDefinition(ServiceID("corge"), plan)
+    definition = ServiceDefinition(service_id, plan)
     coordinator = Coordinator(scheduler=FIFOScheduler)
     service = coordinator.add_service(
-        definition, context, input_keys=(proposition,)
+        definition, context, input_keys=(worker_is_ready,)
     )
     poller = InputPoller(polled_inputs)
     simulation = _RunnerInputChangeSimulation(
-        value, service, destination_node_id
+        readiness, service, destination_node_id
     )
     runner = CoordinatorRunner(
         coordinator, poller.poll, wait=simulation.change_during_idle
@@ -390,19 +391,95 @@ def demo_coordinator_runner_advances_after_external_change() -> None:
     print()
 
 
+def demo_coordinator_completes_shutdown_after_worker_finishes() -> None:
+    print("Demo: Coordinator completes shutdown after worker becomes terminal")
+    worker_id = ServiceID("worker")
+    bus_id = ServiceID("bus")
+    running_node_id = PlanNodeID("running")
+    stopping_node_id = PlanNodeID("stopping")
+    terminal_node_id = PlanNodeID("finished")
+    stop_action = PlanAction("stop")
+    complete_action = PlanAction("complete")
+    is_terminal_predicate = Predicate("Terminal")
+    worker_is_terminal = is_terminal_predicate(worker_id)
+    worker_arc = PlanArc(running_node_id, terminal_node_id, complete_action)
+    worker_plan = Plan(
+        nodes=(PlanNode(running_node_id), PlanNode(terminal_node_id)),
+        arcs=(worker_arc,),
+        initial=running_node_id,
+        terminal_node_ids=(terminal_node_id,),
+    )
+    bus_stop_arc = PlanArc(running_node_id, stopping_node_id, stop_action)
+    bus_complete_arc = PlanArc(
+        stopping_node_id,
+        terminal_node_id,
+        complete_action,
+        trigger=PlanTrigger(worker_is_terminal),
+    )
+    bus_plan = Plan(
+        nodes=(
+            PlanNode(running_node_id),
+            PlanNode(stopping_node_id),
+            PlanNode(terminal_node_id),
+        ),
+        arcs=(bus_stop_arc, bus_complete_arc),
+        initial=running_node_id,
+        terminal_node_ids=(terminal_node_id,),
+    )
+    coordinator = Coordinator(scheduler=FIFOScheduler)
+    driver = coordinator.add_driver()
+    worker = coordinator.add_service(
+        ServiceDefinition(worker_id, worker_plan, controls=(complete_action,)),
+        driver=driver,
+    )
+    worker_reference = (driver, PlanExecutionID(worker_id.value))
+    interpretation = FluentInterpretation(
+        {worker_is_terminal: worker.is_terminal}
+    )
+    context = LogicalContext(BOOLEAN_LOGIC, interpretation)
+    bus_service = coordinator.add_service(
+        ServiceDefinition(bus_id, bus_plan, controls=(stop_action,)),
+        context,
+        driver=driver,
+        input_keys=(worker_reference,),
+    )
+    coordinator.run_scheduled_turn(max_evaluations=2)
+
+    bus_service.request_control(stop_action)
+    coordinator.run_scheduled_turn(max_evaluations=2)
+    worker.request_control(complete_action)
+    coordinator.run_scheduled_turn(max_evaluations=4)
+    observed_node_id = bus_service.current_node_id()
+
+    print(f"{observed_node_id=}")
+    print(f"{terminal_node_id=}")
+    success = observed_node_id == terminal_node_id
+    eq_string = "=="
+    if not success:
+        eq_string = "!="
+    print("observed_node_id " + eq_string + " terminal_node_id")
+
+    print(f"({type(coordinator).__name__}): ", end="")
+    if success:
+        print("Worker terminality enabled shared-service shutdown")
+    else:
+        print("Shared service did not complete shutdown")
+    print()
+
+
 def demo_fluent_interpretation_reflects_changed_source_value() -> None:
-    print("Demo: FluentInterpretation reflects a changed source value")
-    predicate = Predicate("Foo")
-    proposition = predicate("bar")
+    print("Demo: FluentInterpretation reflects changed worker readiness")
+    is_ready_predicate = Predicate("Ready")
+    worker_is_ready = is_ready_predicate("worker")
     canonical_initial_value = False
-    mutable_value = _MutableValue(canonical_initial_value)
-    interpretation = FluentInterpretation({proposition: mutable_value.read})
+    readiness = _MutableValue(canonical_initial_value)
+    interpretation = FluentInterpretation({worker_is_ready: readiness.read})
     context = LogicalContext(BOOLEAN_LOGIC, interpretation)
 
-    observed_initial_value = context.evaluate(proposition)
+    observed_initial_value = context.evaluate(worker_is_ready)
     canonical_value = True
-    mutable_value.value = canonical_value
-    observed_value = context.evaluate(proposition)
+    readiness.value = canonical_value
+    observed_value = context.evaluate(worker_is_ready)
 
     print(f"{canonical_initial_value=}")
     print(f"{observed_initial_value=}")
@@ -423,23 +500,23 @@ def demo_fluent_interpretation_reflects_changed_source_value() -> None:
     success = initial_success and changed_success
     print(f"({type(interpretation).__name__}): ", end="")
     if success:
-        print("Re-evaluation reflects the changed source value")
+        print("Re-evaluation reflects the worker's changed readiness")
     else:
-        print("Re-evaluation did not reflect the changed source value")
+        print("Re-evaluation did not reflect the worker's changed readiness")
     print()
 
 
 def demo_input_poller_reports_changed_sample() -> None:
     print("Demo: InputPoller establishes baseline and reports changed sample")
-    predicate = Predicate("Foo")
-    proposition = predicate("bar")
-    mutable_value = _MutableValue(False)
-    poller = InputPoller({proposition: mutable_value.read})
+    is_ready_predicate = Predicate("Ready")
+    worker_is_ready = is_ready_predicate("worker")
+    readiness = _MutableValue(False)
+    poller = InputPoller({worker_is_ready: readiness.read})
 
     expected_initial_changes = ()
     observed_initial_changes = poller.poll()
-    mutable_value.value = True
-    expected_changes = (proposition,)
+    readiness.value = True
+    expected_changes = (worker_is_ready,)
     observed_changes = poller.poll()
 
     print(f"{observed_initial_changes=}")
@@ -1298,7 +1375,7 @@ def demo_serial_driver_notifies_subscribed_execution() -> None:
     success = first_success and second_success
     print(f"({type(driver).__name__}): ", end="")
     if success:
-        print("Only the subscribed execution advanced")
+        print("Only the execution registered for the notified input advanced")
     else:
         print("Selective notification did not produce the expected states")
     print()
@@ -1400,8 +1477,8 @@ def demo_serial_driver_resynchronizes_after_guard_read_failure() -> None:
     print("Demo: SerialDriver resynchronizes after a guard read failure")
     predicate = Predicate("Foo")
     proposition = predicate("bar")
-    fact = _IntermittentValue(True)
-    interpretation = FluentInterpretation({proposition: fact.read})
+    guard_source = _IntermittentValue(True)
+    interpretation = FluentInterpretation({proposition: guard_source.read})
     context = LogicalContext(BOOLEAN_LOGIC, interpretation)
     initial_node_id = PlanNodeID("baz")
     first_destination_id = PlanNodeID("qux")
@@ -1431,10 +1508,10 @@ def demo_serial_driver_resynchronizes_after_guard_read_failure() -> None:
     )
     expected_applicable_arcs = (unguarded_arc, guarded_arc)
 
-    fact.available = False
+    guard_source.available = False
     driver.poll_triggers(raise_on_exception=False)
     subscription = driver.subscribe_observations()
-    fact.available = True
+    guard_source.available = True
     driver.poll_triggers()
     resynchronization = subscription.drain()[0]
     observed_applicable_arcs = resynchronization.applicable_arcs
@@ -1645,6 +1722,7 @@ if __name__ == "__main__":
     demo_coordinator_queues_cross_driver_dependent_after_transition()
     demo_coordinator_requeues_scheduled_progress_behind_waiting_work()
     demo_coordinator_runner_advances_after_external_change()
+    demo_coordinator_completes_shutdown_after_worker_finishes()
     demo_fluent_interpretation_reflects_changed_source_value()
     demo_input_poller_reports_changed_sample()
     demo_logical_context_evaluates_assigned_atomic_proposition()

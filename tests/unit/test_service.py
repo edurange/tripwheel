@@ -36,7 +36,7 @@ from tripwheel.util.proposition import LogicalContext, Predicate, Valuation
 
 __author__ = "Joe Granville"
 __email__ = "874605+jwgranville@users.noreply.github.com"
-__date__ = "2026-10-22T16:12:47+00:00"
+__date__ = "2026-10-27T03:25:23+00:00"
 __license__ = "MIT"
 __version__ = "0.1.0.dev1"
 __status__ = "Development"
@@ -223,6 +223,26 @@ def test_service_forwards_input_keys_to_driver() -> None:
         TransitionCompleted(execution_id, arc),
     )
     assert service.current_node_id() == final_id
+
+
+def test_service_reports_declared_terminal_state() -> None:
+    initial_id = PlanNodeID("foo")
+    terminal_id = PlanNodeID("bar")
+    action = PlanAction("baz")
+    arc = PlanArc(initial_id, terminal_id, action)
+    plan = Plan(
+        nodes=(PlanNode(initial_id), PlanNode(terminal_id)),
+        arcs=(arc,),
+        initial=initial_id,
+        terminal_node_ids=(terminal_id,),
+    )
+    definition = ServiceDefinition(ServiceID("qux"), plan, controls=(action,))
+    driver = SerialDriver()
+    service = Service(definition, driver, PlanExecutionID("quux"))
+
+    assert not service.is_terminal()
+    service.request_control(action)
+    assert service.is_terminal()
 
 
 def test_service_state_labels_combine_node_and_terminal_groups() -> None:
